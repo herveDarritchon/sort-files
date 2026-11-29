@@ -77,11 +77,7 @@ pub fn dest_label(dir: &Path, root: &Path) -> String {
 }
 
 pub fn percent(st: &Stats) -> usize {
-    if st.total == 0 {
-        100
-    } else {
-        st.processed * 100 / st.total
-    }
+    (st.processed * 100).checked_div(st.total).unwrap_or(100)
 }
 
 pub fn plural(n: usize, one: &str, many: &str) -> String {

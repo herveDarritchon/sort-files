@@ -88,11 +88,7 @@ impl Progress {
             return;
         }
         let done = st.processed >= st.total;
-        let percent = if st.total == 0 {
-            100
-        } else {
-            st.processed * 100 / st.total
-        } as i64;
+        let percent = super::percent(st) as i64;
         let bucket = percent / 10;
         let tick = self.start.elapsed().as_secs() as i64;
         if self.live {
@@ -188,11 +184,7 @@ fn render_dashboard(st: &Stats, dry_run: bool, root: &Path, style: Style) {
     };
     o.push_str(&format!("\n{}\n\n", style.yellow(banner)));
 
-    let percent = if st.total == 0 {
-        100
-    } else {
-        st.processed * 100 / st.total
-    };
+    let percent = super::percent(st);
     let pct_txt = format!("{percent} %");
     let track = width.saturating_sub(pct_txt.len() + 2);
     let frac = percent as f64 / 100.0;
