@@ -319,7 +319,6 @@ pub fn parse_from(args: &[String]) -> Result<Parsed, clap::Error> {
     if let Some(shell) = cli.completions {
         return Ok(Parsed::Completions(shell));
     }
-    let fail = |cmd: &mut Command, msg: &str| cmd.error(ErrorKind::ValueValidation, msg);
 
     let mut rules = ordered_rules(&matches, "rule", Kind::Yes, &cli.rule);
     rules.extend(ordered_rules(
@@ -329,65 +328,17 @@ pub fn parse_from(args: &[String]) -> Result<Parsed, clap::Error> {
         &cli.rule_not,
     ));
     rules.sort_by_key(|(i, _)| *i);
-    let rules: Vec<Rule> = rules.into_iter().map(|(_, r)| r).collect();
-
-    for r in &rules {
-        if let Err(e) = regex::bytes::Regex::new(&r.pattern) {
-            return Err(fail(
-                &mut cmd,
-                &format!("Expression régulière invalide « {} » : {e}", r.pattern),
-            ));
-        }
-    }
-    for pattern in &cli.exclude {
-        if let Err(e) = regex::Regex::new(pattern) {
-            return Err(fail(
-                &mut cmd,
-                &format!("Expression régulière d'exclusion invalide « {pattern} » : {e}"),
-            ));
-        }
-    }
-    let (mut source, mut root) = (cli.source, cli.destination);
-    // Compatibilité avec l'ancienne syntaxe positionnelle.
-    if !cli.positional.is_empty() {
-        if cli.positional.len() != 2 || source.is_some() || root.is_some() {
-            return Err(fail(
-                &mut cmd,
-                "Utiliser --source (et éventuellement --destination), ou SOURCE DESTINATION.",
-            ));
-        }
-        source = Some(cli.positional[0].clone());
-        root = Some(cli.positional[1].clone());
-    }
-    let Some(source) = source else {
-        return Err(fail(&mut cmd, "Indiquer --source SOURCE (voir --help)."));
-    };
-    if rules.is_empty() && cli.otherwise.is_none() {
-        return Err(fail(
-            &mut cmd,
-            "Indiquer au moins une règle ou --otherwise.",
-        ));
-    }
-    if cli.format == Format::Json && cli.dashboard {
-        return Err(fail(
-            &mut cmd,
-            "--format json est incompatible avec --dashboard.",
-        ));
-    }
-    let mode = match (cli.name_only, cli.content_only) {
-        (true, _) => SearchMode::Name,
-        (_, true) => SearchMode::Content,
-        _ => SearchMode::Both,
-    };
-    Ok(Parsed::Run(Box::new(Config {
-        rules,
+    let raw = RawOptions {
+        rules: rules.into_iter().map(|(_, r)| r).collect(),
         otherwise: cli.otherwise,
-        source,
-        root,
+        source: cli.source,
+        destination: cli.destination,
+        positional: cli.positional,
         dry_run: cli.dry_run,
         ignore_case: cli.ignore_case,
         flat: cli.flat,
-        mode,
+        name_only: cli.name_only,
+        content_only: cli.content_only,
         hide_unmatched: cli.hide_unmatched,
         dashboard: cli.dashboard,
         compress: cli.compress,
@@ -399,7 +350,104 @@ pub fn parse_from(args: &[String]) -> Result<Parsed, clap::Error> {
         exclude: cli.exclude,
         on_conflict: cli.on_conflict,
         journal: cli.journal,
-    })))
+    };
+    build_config(raw)
+        .map(|c| Parsed::Run(Box::new(c)))
+        .map_err(|msg| cmd.error(ErrorKind::ValueValidation, msg))
+}
+
+/// Options brutes, indépendantes de clap (règles déjà ordonnées). Point d'entrée
+/// partagé de la validation : la ligne de commande et, plus tard, un fichier JSON.
+#[derive(Clone, Debug)]
+pub struct RawOptions {
+    pub rules: Vec<Rule>,
+    pub otherwise: Option<String>,
+    pub source: Option<String>,
+    pub destination: Option<String>,
+    pub positional: Vec<String>,
+    pub dry_run: bool,
+    pub ignore_case: bool,
+    pub flat: bool,
+    pub name_only: bool,
+    pub content_only: bool,
+    pub hide_unmatched: bool,
+    pub dashboard: bool,
+    pub compress: bool,
+    pub keep_originals: bool,
+    pub report: Option<String>,
+    pub verbose: u8,
+    pub quiet: bool,
+    pub format: Format,
+    pub exclude: Vec<String>,
+    pub on_conflict: OnConflict,
+    pub journal: Option<String>,
+}
+
+/// Valide les options brutes et construit la `Config`. Erreur : message prêt à afficher.
+pub fn build_config(raw: RawOptions) -> Result<Config, String> {
+    let rules = raw.rules;
+    for r in &rules {
+        if let Err(e) = regex::bytes::Regex::new(&r.pattern) {
+            return Err(format!(
+                "Expression régulière invalide « {} » : {e}",
+                r.pattern
+            ));
+        }
+    }
+    for pattern in &raw.exclude {
+        if let Err(e) = regex::Regex::new(pattern) {
+            return Err(format!(
+                "Expression régulière d'exclusion invalide « {pattern} » : {e}"
+            ));
+        }
+    }
+    let (mut source, mut root) = (raw.source, raw.destination);
+    // Compatibilité avec l'ancienne syntaxe positionnelle.
+    if !raw.positional.is_empty() {
+        if raw.positional.len() != 2 || source.is_some() || root.is_some() {
+            return Err(
+                "Utiliser --source (et éventuellement --destination), ou SOURCE DESTINATION."
+                    .into(),
+            );
+        }
+        source = Some(raw.positional[0].clone());
+        root = Some(raw.positional[1].clone());
+    }
+    let Some(source) = source else {
+        return Err("Indiquer --source SOURCE (voir --help).".into());
+    };
+    if rules.is_empty() && raw.otherwise.is_none() {
+        return Err("Indiquer au moins une règle ou --otherwise.".into());
+    }
+    if raw.format == Format::Json && raw.dashboard {
+        return Err("--format json est incompatible avec --dashboard.".into());
+    }
+    let mode = match (raw.name_only, raw.content_only) {
+        (true, _) => SearchMode::Name,
+        (_, true) => SearchMode::Content,
+        _ => SearchMode::Both,
+    };
+    Ok(Config {
+        rules,
+        otherwise: raw.otherwise,
+        source,
+        root,
+        dry_run: raw.dry_run,
+        ignore_case: raw.ignore_case,
+        flat: raw.flat,
+        mode,
+        hide_unmatched: raw.hide_unmatched,
+        dashboard: raw.dashboard,
+        compress: raw.compress,
+        keep_originals: raw.keep_originals,
+        report: raw.report,
+        verbose: raw.verbose,
+        quiet: raw.quiet,
+        format: raw.format,
+        exclude: raw.exclude,
+        on_conflict: raw.on_conflict,
+        journal: raw.journal,
+    })
 }
 
 /// Associe chaque paire (CHAINE, DOSSIER) à l'index de sa première valeur sur la
@@ -425,6 +473,128 @@ fn ordered_rules(m: &ArgMatches, id: &str, kind: Kind, values: &[String]) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn raw() -> RawOptions {
+        RawOptions {
+            rules: vec![],
+            otherwise: Some("z".into()),
+            source: Some("s".into()),
+            destination: None,
+            positional: vec![],
+            dry_run: false,
+            ignore_case: false,
+            flat: false,
+            name_only: false,
+            content_only: false,
+            hide_unmatched: false,
+            dashboard: false,
+            compress: false,
+            keep_originals: false,
+            report: None,
+            verbose: 0,
+            quiet: false,
+            format: Format::Text,
+            exclude: vec![],
+            on_conflict: OnConflict::Skip,
+            journal: None,
+        }
+    }
+
+    fn rule(pattern: &str) -> Rule {
+        Rule {
+            pattern: pattern.into(),
+            folder: "A".into(),
+            kind: Kind::Yes,
+        }
+    }
+
+    #[test]
+    fn build_config_ok_and_mode() {
+        let c = build_config(raw()).unwrap();
+        assert_eq!(c.source, "s");
+        assert_eq!(c.mode, SearchMode::Both);
+        let c = build_config(RawOptions {
+            name_only: true,
+            ..raw()
+        })
+        .unwrap();
+        assert_eq!(c.mode, SearchMode::Name);
+        let c = build_config(RawOptions {
+            content_only: true,
+            ..raw()
+        })
+        .unwrap();
+        assert_eq!(c.mode, SearchMode::Content);
+    }
+
+    #[test]
+    fn build_config_errors() {
+        let err = |o: RawOptions| build_config(o).unwrap_err();
+        assert!(
+            err(RawOptions {
+                rules: vec![rule("(")],
+                ..raw()
+            })
+            .starts_with("Expression régulière invalide « ( » :")
+        );
+        assert!(
+            err(RawOptions {
+                exclude: vec!["[".into()],
+                ..raw()
+            })
+            .starts_with("Expression régulière d'exclusion invalide « [ » :")
+        );
+        assert_eq!(
+            err(RawOptions {
+                source: None,
+                ..raw()
+            }),
+            "Indiquer --source SOURCE (voir --help)."
+        );
+        assert_eq!(
+            err(RawOptions {
+                otherwise: None,
+                ..raw()
+            }),
+            "Indiquer au moins une règle ou --otherwise."
+        );
+        assert_eq!(
+            err(RawOptions {
+                format: Format::Json,
+                dashboard: true,
+                ..raw()
+            }),
+            "--format json est incompatible avec --dashboard."
+        );
+        let positional =
+            "Utiliser --source (et éventuellement --destination), ou SOURCE DESTINATION.";
+        assert_eq!(
+            err(RawOptions {
+                positional: vec!["a".into()],
+                source: None,
+                ..raw()
+            }),
+            positional
+        );
+        assert_eq!(
+            err(RawOptions {
+                positional: vec!["a".into(), "b".into()],
+                ..raw()
+            }),
+            positional
+        );
+    }
+
+    #[test]
+    fn build_config_positional() {
+        let c = build_config(RawOptions {
+            positional: vec!["a".into(), "b".into()],
+            source: None,
+            ..raw()
+        })
+        .unwrap();
+        assert_eq!((c.source.as_str(), c.root.as_deref()), ("a", Some("b")));
+    }
 
     fn p(a: &[&str]) -> Result<Parsed, clap::Error> {
         let mut v = vec!["sort-files".to_string()];
