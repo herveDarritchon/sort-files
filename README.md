@@ -204,6 +204,7 @@ Ce qui est ignoré :
 | `-r, --rule` | `CHAINE DOSSIER` | Règle positive. Répétable. |
 | `--rule-not` | `CHAINE DOSSIER` | Règle négative. Répétable. |
 | `--otherwise` | `DOSSIER` | Destination des fichiers sans règle satisfaite. |
+| `--literal` | | Traite les motifs de **toutes** les règles comme du texte littéral (échappement automatique), sans expression régulière. Voir [§5](#migrer-dune-ancienne-règle-littérale). |
 | `-i, --ignore-case` | | Ignore la casse pour toutes les recherches. |
 | `-q, --hide-unmatched` | | Masque les lignes `[NON CLASSE]`. |
 | `-v, -vv` | | Verbosité : `-v` ajoute la règle appliquée, `-vv` ajoute la portée de recherche et le motif de non-classement. Voir [§8.4](#84-niveaux-de-verbosité-et-format-json). |
@@ -245,7 +246,7 @@ Le **contenu** est lu seulement si le fichier est **texte** : un fichier contena
 
 ### Expressions régulières
 
-> **Changement incompatible.** Les règles étaient auparavant des sous-chaînes littérales. Elles sont maintenant des expressions régulières : `.`, `+`, `(`, `)`, `[`, `]`, `{`, `}`, `|`, `^`, `$`, `*`, `?` et `\` ont un sens spécial. Pour les chercher tels quels, les échapper (`'\.pdf$'` et non `'.pdf'`). Les chaînes alphanumériques simples (`facture`, `cof2`) fonctionnent comme avant.
+> **Changement incompatible.** Les règles étaient auparavant des sous-chaînes littérales. Elles sont maintenant des expressions régulières : `.`, `+`, `(`, `)`, `[`, `]`, `{`, `}`, `|`, `^`, `$`, `*`, `?` et `\` ont un sens spécial. Pour les chercher tels quels, les échapper (`'\.pdf$'` et non `'.pdf'`). Les chaînes alphanumériques simples (`facture`, `cof2`) fonctionnent comme avant. Pour relancer sans rien changer des règles littérales : ajouter `--literal` ([guide de migration](#migrer-dune-ancienne-règle-littérale)).
 
 Syntaxe : celle du crate Rust [`regex`](https://docs.rs/regex/#syntax) (proche de PCRE, sans références arrière ni lookaround ; temps de recherche linéaire, pas de risque d'explosion exponentielle). Une expression invalide est refusée avant tout traitement (code de sortie 2).
 
@@ -280,6 +281,32 @@ sort-files -s ~/Vrac -r '\.(png|jpe?g|tiff?)$' ~/Images
 
 # Fichiers texte dont une ligne commence par TODO
 sort-files -s ~/Notes --content-only -r '^TODO\b' ~/Notes/A_faire
+```
+
+### Migrer d'une ancienne règle littérale
+
+Deux voies :
+
+1. **`--literal`** (immédiat) : les motifs de toutes les règles sont échappés automatiquement ; `.`, `+`, `(`, etc. sont des caractères ordinaires. Aucune règle à réécrire, `-i`, `--name-only` et `--content-only` restent utilisables. Sans `--literal`, les règles sont des regexp (comportement inchangé). Avec `-v` et dans le JSON, le motif affiché est celui saisi, non échappé.
+2. **Réécrire en regexp** : échapper les caractères spéciaux (ou les mettre entre crochets), selon le tableau ci-dessous.
+
+| Avant (sous-chaîne littérale) | Après (regexp) | Remarque |
+|---|---|---|
+| `facture` | `facture` | inchangé |
+| `.pdf` | `\.pdf` (ou `\.pdf$` pour finir par `.pdf`) | `.` seul = n'importe quel caractère |
+| `1.0` | `1\.0` | |
+| `a+b` | `a\+b` | `+` = répétition |
+| `(v2)` | `\(v2\)` | parenthèses = groupe |
+| `[draft]` | `\[draft\]` | crochets = ensemble de caractères |
+| `a\|b` | `a\\|b` | `\|` seul = alternance |
+| `$HOME` | `\$HOME` | `$` = fin de ligne/nom |
+| `a*b`, `a?b` | `a\*b`, `a\?b` | |
+| `C:\dir` | `C:\\dir` | `\` = échappement |
+
+```sh
+# Ancien : sort-files -s ~/Vrac -r '.pdf' Docs -r '(v2)' V2
+sort-files -s ~/Vrac --literal -r '.pdf' Docs -r '(v2)' V2        # voie 1
+sort-files -s ~/Vrac -r '\.pdf$' Docs -r '\(v2\)' V2             # voie 2
 ```
 
 ---

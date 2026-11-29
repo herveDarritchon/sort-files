@@ -96,6 +96,9 @@ struct Cli {
     /// Destination des fichiers sans règle satisfaite
     #[arg(long, value_name = "DOSSIER", value_parser = text)]
     otherwise: Option<String>,
+    /// Traiter les motifs comme du texte littéral (pas d'expression régulière)
+    #[arg(long)]
+    literal: bool,
     /// Ignorer la casse
     #[arg(short = 'i', long)]
     ignore_case: bool,
@@ -171,6 +174,7 @@ pub struct Config {
     pub root: Option<String>,
     pub dry_run: bool,
     pub ignore_case: bool,
+    pub literal: bool,
     pub flat: bool,
     pub mode: SearchMode,
     pub hide_unmatched: bool,
@@ -185,6 +189,23 @@ pub struct Config {
 pub enum Parsed {
     Run(Box<Config>),
     Completions(Shell),
+}
+
+/// Compile un motif de règle. En mode `literal`, le motif est échappé : tous
+/// ses caractères sont ordinaires. Point unique de construction des regexp.
+pub fn compile_pattern(
+    pattern: &str,
+    literal: bool,
+    ignore_case: bool,
+) -> Result<regex::bytes::Regex, regex::Error> {
+    let src = if literal {
+        regex::escape(pattern)
+    } else {
+        pattern.to_owned()
+    };
+    regex::bytes::RegexBuilder::new(&src)
+        .case_insensitive(ignore_case)
+        .build()
 }
 
 pub fn command() -> Command {
@@ -212,7 +233,7 @@ pub fn parse_from(args: &[String]) -> Result<Parsed, clap::Error> {
     let rules: Vec<Rule> = rules.into_iter().map(|(_, r)| r).collect();
 
     for r in &rules {
-        if let Err(e) = regex::bytes::Regex::new(&r.pattern) {
+        if let Err(e) = compile_pattern(&r.pattern, cli.literal, cli.ignore_case) {
             return Err(fail(
                 &mut cmd,
                 &format!("Expression régulière invalide « {} » : {e}", r.pattern),
@@ -258,6 +279,7 @@ pub fn parse_from(args: &[String]) -> Result<Parsed, clap::Error> {
         root,
         dry_run: cli.dry_run,
         ignore_case: cli.ignore_case,
+        literal: cli.literal,
         flat: cli.flat,
         mode,
         hide_unmatched: cli.hide_unmatched,
@@ -329,6 +351,23 @@ mod tests {
         assert_eq!(c.rules[1].kind, Kind::Not);
         assert!(c.dry_run && c.ignore_case && !c.compress);
         assert!(cfg(&["-s", "s", "-c", "--otherwise", "o"]).compress);
+    }
+
+    #[test]
+    fn literal_flag_accepts_invalid_regex() {
+        assert!(p(&["-s", "s", "-r", "(", "X"]).is_err());
+        let c = cfg(&["-s", "s", "--literal", "-r", "(", "X"]);
+        assert!(c.literal);
+        assert!(!cfg(&["-s", "s", "-r", "a", "X"]).literal);
+    }
+
+    #[test]
+    fn compile_pattern_literal_vs_regex() {
+        let lit = compile_pattern("a.c", true, false).unwrap();
+        assert!(lit.is_match(b"xa.cx") && !lit.is_match(b"abc"));
+        let re = compile_pattern("a.c", false, false).unwrap();
+        assert!(re.is_match(b"abc"));
+        assert!(compile_pattern("A.C", true, true).unwrap().is_match(b"a.c"));
     }
 
     #[test]
