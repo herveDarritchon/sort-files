@@ -8,6 +8,7 @@ mod paths;
 mod report;
 mod scan;
 mod ui;
+mod undo;
 
 use cli::{Config, Parsed};
 use engine::ResolvedRule;
@@ -21,6 +22,15 @@ fn fail(msg: &str) -> ! {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("undo") {
+        let rest: Vec<String> = std::iter::once(args[0].clone())
+            .chain(args[2..].iter().cloned())
+            .collect();
+        match cli::parse_undo(&rest) {
+            Ok(c) => exit(undo::run(&c)),
+            Err(e) => e.exit(),
+        }
+    }
     let cfg: Config = match cli::parse_from(&args) {
         Ok(Parsed::Run(c)) => *c,
         Ok(Parsed::Completions(shell)) => {

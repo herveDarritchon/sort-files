@@ -5,14 +5,14 @@ use crate::convert::{self, Media};
 use crate::journal::{self, Journal, Operation};
 use crate::matcher::FileMatch;
 use crate::output::{Action, Applied, Event, Output};
-use crate::paths::check_directory_path;
+use crate::paths::{check_directory_path, move_no_clobber};
 use crate::scan;
 use crate::ui;
 use regex::bytes::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -730,25 +730,6 @@ fn suffixed(name: &OsStr, n: usize) -> OsString {
         out.push(ext);
     }
     out
-}
-
-/// Déplace sans jamais écraser : réserve la cible (`create_new`), puis
-/// renomme dessus ; copie + suppression si les volumes diffèrent (EXDEV).
-fn move_no_clobber(from: &Path, to: &Path) -> io::Result<()> {
-    OpenOptions::new().write(true).create_new(true).open(to)?;
-    let result = match fs::rename(from, to) {
-        Err(e) if e.raw_os_error() == Some(18) => {
-            fs::copy(from, to).and_then(|_| fs::remove_file(from))
-        }
-        other => other,
-    };
-    if result.is_err() {
-        // N'efface que le marqueur vide créé ci-dessus.
-        if fs::metadata(to).map(|m| m.len() == 0).unwrap_or(false) && from.exists() {
-            let _ = fs::remove_file(to);
-        }
-    }
-    result
 }
 
 /// Supprime avec `remove_dir` (refuse les dossiers non vides) les dossiers

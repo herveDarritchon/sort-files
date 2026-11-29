@@ -244,6 +244,7 @@ sort-files -s ~/Downloads -r facture Factures --flat --on-conflict rename
 | `--flat` | | Ne conserve pas les sous-dossiers de `SOURCE`. |
 | `-c, --compress` | | Convertit images en WebP et audio en OGG. Voir [§7](#7-compression---compress). |
 | `--report` | `FICHIER` | Écrit le rapport d'exécution en JSON. Voir [§8](#8-rapport-dexécution). |
+| `undo` | `[JOURNAL]` | Sous-commande : annule une exécution à partir de son journal. Voir [§8.6](#86-annuler-un-tri-sort-files-undo). |
 | `--completions` | `SHELL` | Affiche le script de complétion et quitte. |
 | `-h, --help` | | Aide. |
 
@@ -519,13 +520,41 @@ Chaque exécution **réelle** écrit un journal durable des opérations réussie
 
 ---
 
+### 8.6 Annuler un tri (`sort-files undo`)
+
+```sh
+sort-files undo                      # annule l'exécution du journal le plus récent
+sort-files undo ~/tri.jsonl          # annule le journal désigné
+sort-files undo -n                   # simule l'annulation
+```
+
+| Option | Description |
+|---|---|
+| `JOURNAL` | Journal à annuler (défaut : le plus récent du dossier par défaut de [§8.5](#85-journal-dexécution), par date de modification). |
+| `-n, --dry-run` | Affiche ce qui serait restauré ; rien n'est déplacé ni recréé. |
+| `--format` `text`\|`json` | `json` : une ligne par fichier, `{"action","source","cible","detail"}` ; `action` vaut `restaure`, `simule`, `absent`, `modifie`, `conflit`, `non_annulable` ou `erreur`. |
+| `--quiet` | N'affiche que le bilan et les problèmes. |
+
+Les opérations sont rejouées **à l'envers** : chaque `cible` retourne vers sa `source` d'origine, et les dossiers d'origine supprimés par le tri sont **recréés** (avec les permissions par défaut). Pour chaque fichier :
+
+- **cible absente** → rien n'est fait, `[ABSENT]` ;
+- **empreinte SHA-256 différente** (fichier modifié depuis le tri) → fichier non touché, `[MODIFIE]` ;
+- **source déjà occupée** → jamais d'écrasement, `[CONFLIT]` ;
+- **conversion** (`--compress`) → `[NON ANNULABLE]` : l'original a été supprimé, seul le fichier converti subsiste.
+
+Le journal n'est jamais modifié. Relancer `undo` sur le même journal est sans danger : tout est alors rapporté `[ABSENT]`. Une dernière ligne tronquée du journal est ignorée ; toute autre anomalie (version inconnue, ligne invalide) arrête l'annulation avant tout déplacement (code `2`). Les problèmes sont écrits sur stderr (sauf avec `--format json`, où tout est sur stdout). Code de sortie : `0` si tout est restauré (ou simulé), `1` s'il reste des fichiers non restaurés, des conversions ou des erreurs, `2` si le journal est introuvable ou invalide.
+
+> `undo` est reconnu comme **premier argument**. Pour trier un dossier littéralement nommé `undo` avec la syntaxe historique, écrire `--source undo`.
+
+---
+
 ## 9. Codes de sortie
 
 | Code | Signification |
 |---|---|
 | `0` | tout s'est bien passé (les non classés et les fichiers renommés par `--on-conflict rename` ne sont **pas** une erreur) |
 | `1` | au moins un **conflit** ou une **erreur** ; ou parcours / écriture du rapport incomplet |
-| `2` | arguments invalides, source ou destination invalide, outil de compression manquant, chemin de rapport ou de journal refusé |
+| `2` | (`undo` : journal introuvable ou invalide) arguments invalides, source ou destination invalide, outil de compression manquant, chemin de rapport ou de journal refusé |
 
 Exemple d'usage dans un script :
 
@@ -605,6 +634,7 @@ sort-files --otherwise Divers ~/Source ~/Destination
 
 - **Pas d'écrasement.** La cible est réservée par création exclusive (`create_new`) avant le déplacement. Si elle existe déjà, ou apparaît entre-temps, c'est un **conflit** et la source reste en place ; avec `--on-conflict rename`, le fichier prend à la place un suffixe libre, sans jamais remplacer l'existant.
 - **Journal jamais écrasé, écrit opération par opération.** Voir [§8.5](#85-journal-dexécution).
+- **Annulation prudente.** `undo` ne touche jamais un fichier absent ou modifié (contrôle d'empreinte), n'écrase jamais une source existante et ne supprime rien. Voir [§8.6](#86-annuler-un-tri-sort-files-undo).
 - **Pas de suppression sans cible valide.** Avec `--compress`, l'original n'est supprimé qu'après écriture complète du fichier converti, non vide et plus petit.
 - **Lecture en échec = pas de déplacement.**
 - **Suppression de dossiers.** Seuls les dossiers vidés par le tri sont supprimés, avec `remove_dir` (refuse tout dossier non vide) ; jamais `SOURCE`, jamais de contenu.
