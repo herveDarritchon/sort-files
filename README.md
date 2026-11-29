@@ -569,6 +569,7 @@ Commandes utiles :
 cargo build                 # compilation debug
 cargo test                  # tests unitaires + intégration (tests/)
 cargo build --release       # binaire optimisé
+./scripts/check.sh          # tout ce que fait la CI (build, tests, fmt, clippy)
 ./target/debug/sort-files -n -s <dossier> --otherwise <dest>   # essai sans risque
 ```
 
