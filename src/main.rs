@@ -86,6 +86,10 @@ fn main() {
                 ))
             }),
             kind: r.kind,
+            re: regex::bytes::RegexBuilder::new(&r.pattern)
+                .case_insensitive(cfg.ignore_case)
+                .build()
+                .unwrap_or_else(|e| fail(&format!("Expression régulière invalide « {} » : {e}", r.pattern))),
         })
         .collect();
     let otherwise = cfg.otherwise.as_ref().map(|o| {

@@ -9,7 +9,10 @@ const ABOUT: &str = "Parcourt SOURCE récursivement et déplace les fichiers ord
 répertoire de la première règle satisfaite. Les liens source ne sont pas suivis.";
 
 const NOTES: &str = "\
-Les chaînes sont littérales (pas des expressions régulières).
+Les CHAINE sont des expressions régulières (syntaxe du crate Rust « regex ») ; échapper
+. + * ? ( ) [ ] { } | ^ $ \\ pour un caractère littéral (ex. '\\.pdf$').
+Le nom est testé par composant du chemin relatif à SOURCE (^ et $ valent par composant) ;
+le contenu texte est testé ligne par ligne (pas de regexp multiligne).
 DOSSIER peut être absolu ou relatif au dossier courant (ou à --destination).
 Les destinations absolues sont indépendantes de --destination.
 Les dossiers manquants sont créés seulement lors du déplacement réel.
@@ -185,6 +188,11 @@ pub fn parse_from(args: &[String]) -> Result<Parsed, clap::Error> {
     rules.sort_by_key(|(i, _)| *i);
     let rules: Vec<Rule> = rules.into_iter().map(|(_, r)| r).collect();
 
+    for r in &rules {
+        if let Err(e) = regex::bytes::Regex::new(&r.pattern) {
+            return Err(fail(&mut cmd, &format!("Expression régulière invalide « {} » : {e}", r.pattern)));
+        }
+    }
     let (mut source, mut root) = (cli.source, cli.destination);
     // Compatibilité avec l'ancienne syntaxe positionnelle.
     if !cli.positional.is_empty() {
@@ -296,6 +304,9 @@ mod tests {
         assert!(p(&["-s", "x", "-r", "", "A"]).is_err());
         assert!(p(&["-s", "x", "-r", "a\nb", "A"]).is_err());
         assert!(p(&["-s", "x", "--bogus"]).is_err());
+        assert!(p(&["-s", "x", "-r", "(", "A"]).is_err());
+        assert!(p(&["-s", "x", "--rule-not", "[", "A"]).is_err());
+        assert!(p(&["-s", "x", "-r", "a.*b|^c\\d+$", "A"]).is_ok());
         assert!(p(&["-s", "x", "a", "b", "--otherwise", "z"]).is_err());
         assert!(p(&["--completions", "zsh"]).is_ok());
     }

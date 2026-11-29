@@ -3,6 +3,7 @@
 use crate::cli::{Config, Kind};
 use crate::convert::{self, Media};
 use crate::matcher::FileMatch;
+use regex::bytes::Regex;
 use crate::paths::check_directory_path;
 use crate::scan;
 use crate::ui;
@@ -17,6 +18,7 @@ pub struct ResolvedRule {
     pub pattern: String,
     pub folder: PathBuf,
     pub kind: Kind,
+    pub re: Regex,
 }
 
 #[derive(Default)]
@@ -235,9 +237,9 @@ impl<'a> Engine<'a> {
     }
 
     fn classify(&mut self, path: &Path) -> Result<Option<PathBuf>, String> {
-        let mut fm = FileMatch::new(path, &self.src, self.cfg.mode, self.cfg.ignore_case);
+        let mut fm = FileMatch::new(path, &self.src, self.cfg.mode);
         for rule in &self.rules {
-            let found = fm.contains(&rule.pattern).map_err(|detail| {
+            let found = fm.contains(&rule.re).map_err(|detail| {
                 format!(
                     "Lecture impossible avant classement — règle {} ; {detail}",
                     rule.pattern

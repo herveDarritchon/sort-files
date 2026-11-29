@@ -1390,6 +1390,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "ratatui",
+ "regex",
  "serde_json",
 ]
 

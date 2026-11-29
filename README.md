@@ -1,10 +1,10 @@
 # sort-files
 
-Outil en ligne de commande qui **trie des fichiers** : il parcourt un dossier source récursivement et déplace chaque fichier vers le dossier de la **première règle satisfaite**. Une règle est une chaîne de caractères recherchée dans le **nom** du fichier et/ou dans son **contenu texte**.
+Outil en ligne de commande qui **trie des fichiers** : il parcourt un dossier source récursivement et déplace chaque fichier vers le dossier de la **première règle satisfaite**. Une règle est une **expression régulière** recherchée dans le **nom** du fichier (et de ses dossiers) et/ou dans son **contenu texte**.
 
 Fonctions principales :
 
-- règles ordonnées, positives (`--rule`) ou négatives (`--rule-not`), plus un dossier de repli (`--otherwise`) ;
+- règles en **expressions régulières**, ordonnées, positives (`--rule`) ou négatives (`--rule-not`), plus un dossier de repli (`--otherwise`) ;
 - simulation complète sans rien modifier (`--dry-run`) ;
 - jamais d'écrasement : un fichier cible existant produit un conflit, la source reste en place ;
 - compression optionnelle (`--compress`) : images → WebP sans perte, audio → OGG ;
@@ -215,7 +215,7 @@ Ce qui est ignoré :
 | `--completions` | `SHELL` | Affiche le script de complétion et quitte. |
 | `-h, --help` | | Aide. |
 
-Contraintes sur les chaînes : `CHAINE` et `DOSSIER` ne doivent être ni vides ni multilignes. Les chaînes sont **littérales** (pas d'expressions régulières, pas de jokers).
+Contraintes sur les chaînes : `CHAINE` et `DOSSIER` ne doivent être ni vides ni multilignes. Les `CHAINE` sont des **expressions régulières** (voir [§5](#5-recherche--nom-contenu-casse-et-expressions-régulières)) : pour un caractère spécial littéral, l'échapper (`\.`).
 
 Ancienne syntaxe, toujours acceptée :
 
@@ -225,20 +225,59 @@ sort-files [options] SOURCE DESTINATION     # équivaut à --source SOURCE --des
 
 ---
 
-## 5. Recherche : nom, contenu, casse
+## 5. Recherche : nom, contenu, casse et expressions régulières
 
 - **Par défaut** : la chaîne est cherchée dans le nom, puis dans le contenu.
 - `--name-only` : nom seulement. Aucune lecture de contenu (rapide).
 - `--content-only` : contenu seulement.
-- `-i` : insensible à la casse (nom et contenu).
+- `-i` : insensible à la casse (nom et contenu, Unicode).
 
 Le **nom** s'entend comme le nom du fichier **et** les noms des dossiers qui le séparent de `SOURCE` (chemin relatif à `SOURCE`). Chaque composant est testé séparément : une chaîne ne peut pas chevaucher un `/`.
 
 Le **contenu** est lu seulement si le fichier est **texte** : un fichier contenant un octet nul (`\0`) dans ses 8 premiers Ko est considéré **binaire** et jamais fouillé. Conséquences :
 
 - PDF, DOCX, images, audio, archives : seul le **nom** compte ;
-- la recherche est faite sur les **octets** du fichier (littéral), par blocs de 64 Ko, y compris pour une chaîne à cheval sur deux blocs ;
+- la regexp est testée **ligne par ligne** (fins de ligne `\n` et `\r\n` retirées) : `^` et `$` valent par ligne, et une regexp ne peut pas couvrir plusieurs lignes ; une ligne de plus de 1 Mo est découpée en morceaux ;
 - une erreur de lecture avant classement n'entraîne **jamais** de déplacement : le fichier est signalé en erreur et reste en place.
+
+### Expressions régulières
+
+> **Changement incompatible.** Les règles étaient auparavant des sous-chaînes littérales. Elles sont maintenant des expressions régulières : `.`, `+`, `(`, `)`, `[`, `]`, `{`, `}`, `|`, `^`, `$`, `*`, `?` et `\` ont un sens spécial. Pour les chercher tels quels, les échapper (`'\.pdf$'` et non `'.pdf'`). Les chaînes alphanumériques simples (`facture`, `cof2`) fonctionnent comme avant.
+
+Syntaxe : celle du crate Rust [`regex`](https://docs.rs/regex/#syntax) (proche de PCRE, sans références arrière ni lookaround ; temps de recherche linéaire, pas de risque d'explosion exponentielle). Une expression invalide est refusée avant tout traitement (code de sortie 2).
+
+Mémo :
+
+| Motif | Signification |
+|---|---|
+| `abc` | contient « abc » |
+| `^abc` / `abc$` | commence / finit par « abc » (par composant du chemin ou par ligne de contenu) |
+| `a.c` | `a`, n'importe quel caractère, `c` |
+| `a*` `a+` `a?` | 0 ou plus / 1 ou plus / 0 ou 1 `a` |
+| `\d` `\w` `\s` | chiffre / caractère de mot / espace |
+| `[a-z]` `[^0-9]` | un caractère dans / hors de l'ensemble |
+| `a{4}` `\d{2,4}` | répétitions exactes / bornées |
+| `cof2` ou `tor2` (alternance) | l'un ou l'autre : écrire `cof2`, une barre verticale, `tor2` |
+| `(?i)` | insensible à la casse pour la suite du motif (ou utiliser `-i`) |
+| `\.` | un point littéral |
+
+Pensez à mettre le motif entre **guillemets simples** pour que le shell ne l'interprète pas (`'^facture_\d{4}\.pdf$'`).
+
+Exemples :
+
+```sh
+# Factures nommées facture_AAAA.pdf uniquement
+sort-files -s ~/Vrac -r '^facture_\d{4}\.pdf$' ~/Admin/Factures
+
+# Deux jeux de mots-clés dans une seule règle
+sort-files -s ~/Vrac -i -r 'cof2|tor2' ~/JdR
+
+# Images par extension
+sort-files -s ~/Vrac -r '\.(png|jpe?g|tiff?)$' ~/Images
+
+# Fichiers texte dont une ligne commence par TODO
+sort-files -s ~/Notes --content-only -r '^TODO\b' ~/Notes/A_faire
+```
 
 ---
 
@@ -452,7 +491,7 @@ sort-files -s ~/Textes \
 ```sh
 sort-files -s ~/Camera -d ~/Médiathèque -c -p \
     --report ~/rapports/media.json \
-    --rule '.png' Images --rule '.wav' Sons --otherwise Divers
+    --rule '\.png$' Images --rule '\.wav$' Sons --otherwise Divers
 ```
 
 **Vérifier un plan sans rien toucher, puis exporter ses résultats :**
@@ -494,6 +533,7 @@ Recommandation : lancer `-n` d'abord et garder une sauvegarde pour les opératio
 | `Destination invalide ou imbriquée avec SOURCE` | une destination est dans `SOURCE` (ou l'inverse). Choisir un dossier séparé. |
 | `--compress nécessite cwebp …` / `… ffmpeg …` | installer l'outil ([§1.1](#11-prérequis)). |
 | `Unknown encoder 'libopus'` dans une erreur | `ffmpeg` sans libopus : utiliser une build qui l'inclut (Homebrew et la plupart des distributions l'incluent). |
+| `Expression régulière invalide « … »` | motif mal formé (parenthèse non fermée, `*` initial…) : corriger ou échapper le caractère (`\(`, `\.`). |
 | `La cible existe déjà … source conservée.` | conflit : renommer l'un des fichiers, ou ne pas utiliser `--flat`. |
 | `Le fichier de rapport existe déjà` | choisir un nouveau nom pour `--report` ou supprimer l'ancien. |
 | `Le fichier de rapport ne doit pas être dans SOURCE.` | écrire le rapport hors de `SOURCE`. |
@@ -513,7 +553,7 @@ src/
   main.rs      point d'entrée, validation des chemins et destinations
   cli.rs       arguments (clap), configuration, aide
   engine.rs    classement, déplacement, statistiques
-  matcher.rs   recherche littérale (nom puis contenu)
+  matcher.rs   recherche par expression régulière (nom puis contenu)
   convert.rs   conversion images / audio (cwebp, ffmpeg)
   report.rs    export JSON
   paths.rs     validation des dossiers
