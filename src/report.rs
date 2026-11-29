@@ -50,7 +50,7 @@ pub fn build(st: &Stats, cfg: &Config, src: &Path, root: &Path) -> Value {
         "duree_s": secs,
         "debit_fichiers_par_s": if secs > 0.0 { st.processed as f64 / secs } else { 0.0 },
         "totaux": {
-            "analyses": st.processed, "deplaces": st.moved, "non_classes": st.unmatched,
+            "analyses": st.processed, "deplaces": st.moved, "non_classes": st.unmatched, "exclus": st.excluded,
             "conflits": st.skipped, "erreurs": st.errors,
             "octets_source": st.bytes_in, "octets_finaux": st.bytes_out,
             "convertis": st.converted, "conserves_tels_quels": st.kept_original,

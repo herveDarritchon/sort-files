@@ -116,11 +116,17 @@ fn main() {
         })
     });
 
+    // Exclusions (CLI + .sortignore) validées avant tout déplacement.
+    let mut patterns = cfg.exclude.clone();
+    patterns.extend(scan::read_sortignore(&src).unwrap_or_else(|e| fail(&e)));
+    let excludes = scan::Excludes::new(&patterns, cfg.ignore_case).unwrap_or_else(|e| fail(&e));
+
     exit(engine::run(
         &cfg,
         src,
         rules,
         otherwise,
+        &excludes,
         &root,
         report_path.as_deref(),
     ));

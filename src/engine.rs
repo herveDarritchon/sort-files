@@ -71,6 +71,8 @@ pub struct Stats {
     pub skipped: usize,
     pub errors: usize,
     pub unmatched: usize,
+    /// Éléments écartés par `--exclude` / `.sortignore`.
+    pub excluded: usize,
     pub read_errors: usize,
     pub converted: usize,
     pub kept_original: usize,
@@ -586,6 +588,7 @@ pub fn run(
     src: PathBuf,
     rules: Vec<ResolvedRule>,
     otherwise: Option<PathBuf>,
+    excludes: &scan::Excludes,
     root: &Path,
     report: Option<&Path>,
 ) -> i32 {
@@ -601,7 +604,12 @@ pub fn run(
     if dashboard {
         println!("Inventaire des fichiers...");
     }
-    let (files, inventory_ok) = scan::inventory(&src);
+    let scan::Inventory {
+        files,
+        complete: inventory_ok,
+        excluded,
+    } = scan::inventory(&src, excludes);
+    engine.stats.excluded = excluded;
     if dashboard && !inventory_ok {
         eprintln!("[ERREUR] Inventaire incomplet ; aucun déplacement effectué.");
         return 1;
@@ -637,8 +645,13 @@ pub fn run(
     let st = &engine.stats;
     let json = cfg.format == Format::Json;
     if !json {
+        let excluded = if st.excluded > 0 {
+            format!(", {} exclus", st.excluded)
+        } else {
+            String::new()
+        };
         println!(
-            "\nBilan : {} {label}, {} non classés, {} conflits, {} erreurs.",
+            "\nBilan : {} {label}, {} non classés, {} conflits, {} erreurs{excluded}.",
             st.moved, st.unmatched, st.skipped, st.errors
         );
         if !dashboard {
