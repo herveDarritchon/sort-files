@@ -38,6 +38,8 @@ simplement déplacé. mp3/jpg -> conversion avec perte vers avec perte. Exige cw
 --report FICHIER écrit un rapport JSON (totaux, destinations, types, erreurs) ;
 le fichier ne doit pas exister et ne doit pas se trouver dans SOURCE.
 L'ancienne syntaxe [options] SOURCE DESTINATION reste acceptée.
+`sort-files undo [JOURNAL] [-n]` annule une exécution à partir de son journal
+(voir `sort-files undo --help`) ; pour trier un dossier nommé « undo », écrire --source undo.
 
 Exemples :
   sort-files -n -i -q -p --source ~/Downloads \\
@@ -144,6 +146,54 @@ struct Cli {
     /// Ancienne syntaxe : SOURCE DESTINATION
     #[arg(value_name = "SOURCE DESTINATION", hide = true)]
     positional: Vec<String>,
+}
+
+/// `sort-files undo` : annule une exécution à partir de son journal.
+#[derive(Parser)]
+#[command(
+    name = "sort-files undo",
+    about = "Annule une exécution : les fichiers déplacés retournent à leur emplacement d'origine \
+(sans écraser ; fichier absent ou modifié = non touché et rapporté). Les conversions \
+(--compress) ne sont pas annulables.",
+    override_usage = "sort-files undo [JOURNAL] [options]",
+    styles = STYLES,
+    disable_help_flag = true
+)]
+struct UndoCli {
+    /// Afficher cette aide
+    #[arg(short = 'h', long, action = ArgAction::Help)]
+    help: Option<bool>,
+    /// Journal à annuler (défaut : le plus récent du dossier d'état)
+    #[arg(value_name = "JOURNAL", value_parser = text)]
+    journal: Option<String>,
+    /// Simuler sans rien modifier
+    #[arg(short = 'n', long)]
+    dry_run: bool,
+    /// Format des lignes : text (défaut) ou json (une ligne par fichier)
+    #[arg(long, value_enum, default_value_t = Format::Text)]
+    format: Format,
+    /// N'afficher que le bilan et les problèmes
+    #[arg(long)]
+    quiet: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct UndoConfig {
+    pub journal: Option<String>,
+    pub dry_run: bool,
+    pub format: Format,
+    pub quiet: bool,
+}
+
+/// `args[0]` = programme, puis les arguments qui suivent `undo`.
+pub fn parse_undo(args: &[String]) -> Result<UndoConfig, clap::Error> {
+    let cli = UndoCli::try_parse_from(args)?;
+    Ok(UndoConfig {
+        journal: cli.journal,
+        dry_run: cli.dry_run,
+        format: cli.format,
+        quiet: cli.quiet,
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, clap::ValueEnum)]
@@ -418,6 +468,23 @@ mod tests {
         let c = cfg(&[&base[..], &["--on-conflict", "skip"]].concat());
         assert_eq!(c.on_conflict, OnConflict::Skip);
         assert!(p(&[&base[..], &["--on-conflict", "overwrite"]].concat()).is_err());
+    }
+
+    #[test]
+    fn undo_parsing() {
+        let a = |v: &[&str]| -> Vec<String> {
+            std::iter::once("sort-files")
+                .chain(v.iter().copied())
+                .map(String::from)
+                .collect()
+        };
+        let c = parse_undo(&a(&[])).unwrap();
+        assert!(c.journal.is_none() && !c.dry_run && c.format == Format::Text);
+        let c = parse_undo(&a(&["j.jsonl", "-n", "--format", "json"])).unwrap();
+        assert_eq!(c.journal.as_deref(), Some("j.jsonl"));
+        assert!(c.dry_run && c.format == Format::Json);
+        assert!(parse_undo(&a(&["a", "b"])).is_err());
+        assert!(parse_undo(&a(&["--bogus"])).is_err());
     }
 
     #[test]

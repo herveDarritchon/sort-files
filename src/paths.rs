@@ -1,6 +1,7 @@
 //! Résolution et validation des chemins (sans jamais créer de dossier).
 
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
@@ -69,6 +70,25 @@ pub fn check_directory_path(dir: &Path) -> Result<(), PathBuf> {
         }
     }
     Ok(())
+}
+
+/// Déplace sans jamais écraser : réserve la cible (`create_new`), puis
+/// renomme dessus ; copie + suppression si les volumes diffèrent (EXDEV).
+pub fn move_no_clobber(from: &Path, to: &Path) -> io::Result<()> {
+    OpenOptions::new().write(true).create_new(true).open(to)?;
+    let result = match fs::rename(from, to) {
+        Err(e) if e.raw_os_error() == Some(18) => {
+            fs::copy(from, to).and_then(|_| fs::remove_file(from))
+        }
+        other => other,
+    };
+    if result.is_err() {
+        // N'efface que le marqueur vide créé ci-dessus.
+        if fs::metadata(to).map(|m| m.len() == 0).unwrap_or(false) && from.exists() {
+            let _ = fs::remove_file(to);
+        }
+    }
+    result
 }
 
 #[cfg(test)]

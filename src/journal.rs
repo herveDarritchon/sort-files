@@ -175,6 +175,98 @@ fn civil(secs: u64) -> (u64, u64, u64, u64, u64, u64) {
     (y, m, d, rem / 3_600, rem % 3_600 / 60, rem % 60)
 }
 
+/// Opération relue depuis un journal (côté `undo`).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub converted: bool,
+    pub source: PathBuf,
+    pub target: PathBuf,
+    pub hash_target: String,
+}
+
+/// Relit les opérations d'un journal. Une dernière ligne invalide (coupure
+/// brutale) est ignorée ; toute autre anomalie est une erreur.
+pub fn parse(text: &str) -> Result<Vec<Entry>, String> {
+    let lines: Vec<(usize, &str)> = text
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty())
+        .collect();
+    let Some(last) = lines.len().checked_sub(1) else {
+        return Err("Journal vide.".into());
+    };
+    let mut entries = Vec::new();
+    for (pos, (n, line)) in lines.iter().enumerate() {
+        let v: Value = match serde_json::from_str(line) {
+            Ok(v) => v,
+            Err(_) if pos == last && pos > 0 => break,
+            Err(e) => return Err(format!("Journal invalide (ligne {}) : {e}", n + 1)),
+        };
+        let kind = v["type"].as_str().unwrap_or("");
+        if pos == 0 {
+            if kind != "debut" {
+                return Err("Journal invalide : ligne `debut` absente.".into());
+            }
+            if v["version"] != VERSION {
+                return Err(format!(
+                    "Version de journal non prise en charge : {}",
+                    v["version"]
+                ));
+            }
+            continue;
+        }
+        match kind {
+            "operation" => {
+                let field = |k: &str| {
+                    v[k].as_str().map(str::to_string).ok_or_else(|| {
+                        format!("Journal invalide (ligne {}) : champ `{k}` manquant.", n + 1)
+                    })
+                };
+                entries.push(Entry {
+                    converted: field("operation")? == "converti",
+                    source: PathBuf::from(field("source")?),
+                    target: PathBuf::from(field("cible")?),
+                    hash_target: field("empreinte_cible")?,
+                });
+            }
+            "fin" => {}
+            other => {
+                return Err(format!(
+                    "Journal invalide (ligne {}) : type `{other}` inconnu.",
+                    n + 1
+                ));
+            }
+        }
+    }
+    Ok(entries)
+}
+
+/// Journal le plus récent d'un dossier (date de modification, puis nom).
+pub fn latest_in(dir: &Path) -> Option<PathBuf> {
+    fs::read_dir(dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|e| {
+            let n = e.file_name();
+            let n = n.to_string_lossy();
+            n.starts_with("sortfiles-") && n.ends_with(".jsonl") && e.path().is_file()
+        })
+        .filter_map(|e| {
+            let m = e.metadata().ok()?.modified().ok()?;
+            Some((m, e.file_name(), e.path()))
+        })
+        .max_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)))
+        .map(|(_, _, p)| p)
+}
+
+/// Dossier des journaux par défaut selon l'environnement.
+pub fn env_default_dir() -> Option<PathBuf> {
+    default_dir(
+        std::env::var("XDG_STATE_HOME").ok().as_deref(),
+        std::env::var("HOME").ok().as_deref(),
+    )
+}
+
 /// Crée le dossier du journal par défaut (le chemin explicite exige un parent existant).
 pub fn ensure_parent(path: &Path) -> io::Result<()> {
     match path.parent() {
@@ -251,6 +343,50 @@ mod tests {
         assert_eq!(v["reversible"], true);
         assert!(Journal::create(&p).is_err());
         let _ = fs::remove_file(&p);
+    }
+
+    fn sample(extra: &str) -> String {
+        format!(
+            "{}\n{}\n{extra}",
+            r#"{"type":"debut","version":1}"#,
+            r#"{"type":"operation","operation":"deplace","source":"/s/a","cible":"/d/a","empreinte_cible":"h"}"#
+        )
+    }
+
+    #[test]
+    fn parse_reads_operations_and_tolerates_truncated_tail() {
+        let e = parse(&sample(r#"{"type":"fin","totaux":{}}"#)).unwrap();
+        assert_eq!(e.len(), 1);
+        assert_eq!(e[0].source, PathBuf::from("/s/a"));
+        assert!(!e[0].converted);
+        assert_eq!(parse(&sample(r#"{"type":"oper"#)).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn parse_rejects_bad_journals() {
+        assert!(parse("").is_err());
+        assert!(parse(r#"{"type":"debut","version":2}"#).is_err());
+        assert!(parse(r#"{"type":"operation"}"#).is_err());
+        let mid = format!(
+            "{}\n{{bad\n{}",
+            r#"{"type":"debut","version":1}"#, r#"{"type":"fin"}"#
+        );
+        assert!(parse(&mid).is_err());
+        assert!(parse(&sample(r#"{"type":"zzz"}"#)).is_err());
+    }
+
+    #[test]
+    fn latest_in_picks_most_recent() {
+        let d = std::env::temp_dir().join(format!("sortfiles-latest-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        assert_eq!(latest_in(&d), None);
+        fs::write(d.join("sortfiles-1.jsonl"), "").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(d.join("sortfiles-0.jsonl"), "").unwrap();
+        fs::write(d.join("autre.txt"), "").unwrap();
+        assert_eq!(latest_in(&d), Some(d.join("sortfiles-0.jsonl")));
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
