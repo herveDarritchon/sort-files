@@ -87,6 +87,8 @@ pub struct Stats {
     pub bytes_in: u64,
     pub bytes_out: u64,
     pub compress: bool,
+    /// `--keep-originals` : conversions sans suppression, donc sans économie.
+    pub keep_originals: bool,
     pub dry_run: bool,
     pub started: Option<Instant>,
     pub elapsed: Duration,
@@ -130,7 +132,9 @@ impl Stats {
         e.bytes += before;
         if converted {
             self.converted += 1;
-            if let Some(a) = after {
+            if let Some(a) = after
+                && !self.keep_originals
+            {
                 self.converted_in += before;
                 self.saved_bytes += before.saturating_sub(a);
                 self.top_savings.push(Saving {
@@ -201,6 +205,7 @@ impl<'a> Engine<'a> {
     ) -> Self {
         let mut stats = Stats {
             compress: cfg.compress,
+            keep_originals: cfg.keep_originals,
             dry_run: cfg.dry_run,
             ..Stats::default()
         };
@@ -236,6 +241,7 @@ impl<'a> Engine<'a> {
         target: &Path,
         renamed: bool,
         src_hash: Option<(String, u64)>,
+        original_kept: bool,
     ) {
         if self.journal.is_none() {
             return;
@@ -260,6 +266,7 @@ impl<'a> Engine<'a> {
                     hash_source,
                     hash_target,
                     renamed,
+                    original_kept,
                 })
             }),
             Err(e) => Some(Err(e)),
@@ -450,7 +457,13 @@ impl<'a> Engine<'a> {
                 source: path,
                 target: Some(&target),
                 rule: self.cur_rule.as_ref(),
-                note: media.is_some().then(|| "(converti)".to_string()),
+                note: media.is_some().then(|| {
+                    if self.cfg.keep_originals {
+                        "(converti, original conservé)".to_string()
+                    } else {
+                        "(converti)".to_string()
+                    }
+                }),
                 renamed,
             });
             self.record(Outcome::Moved, idx);
@@ -567,7 +580,9 @@ impl<'a> Engine<'a> {
                         "[ERREUR] Écriture du journal impossible : empreinte de la source illisible"
                     );
                 }
-                if let Err(e) = fs::remove_file(path) {
+                if !self.cfg.keep_originals
+                    && let Err(e) = fs::remove_file(path)
+                {
                     self.diagnostic(
                         false,
                         path,
@@ -580,18 +595,31 @@ impl<'a> Engine<'a> {
                 let pct = 100 - tmp_len * 100 / src_len.max(1);
                 let renamed = self.note_renamed(path, target, base_name);
                 if src_hash.is_some() {
-                    self.journal_op(true, path, target, renamed, src_hash);
+                    self.journal_op(
+                        true,
+                        path,
+                        target,
+                        renamed,
+                        src_hash,
+                        self.cfg.keep_originals,
+                    );
                 }
                 self.out.emit(&Event {
                     action: Action::Converted,
                     source: path,
                     target: Some(target),
                     rule: self.cur_rule.as_ref(),
-                    note: Some(format!("(-{pct}%)")),
+                    note: Some(if self.cfg.keep_originals {
+                        format!("(-{pct}%, original conservé)")
+                    } else {
+                        format!("(-{pct}%)")
+                    }),
                     renamed,
                 });
                 self.record(Outcome::Moved, idx);
-                self.mark_emptied(path);
+                if !self.cfg.keep_originals {
+                    self.mark_emptied(path);
+                }
                 let ext = self.cur_ext.clone();
                 self.stats
                     .add_done(idx, &ext, path, src_len, Some(tmp_len), true, false);
@@ -627,7 +655,7 @@ impl<'a> Engine<'a> {
             Ok(target) => {
                 let target = target.as_path();
                 let renamed = self.note_renamed(path, target, base_name);
-                self.journal_op(false, path, target, renamed, None);
+                self.journal_op(false, path, target, renamed, None, false);
                 self.out.emit(&Event {
                     action: Action::Moved,
                     source: path,

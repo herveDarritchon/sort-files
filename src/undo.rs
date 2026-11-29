@@ -17,6 +17,27 @@ pub enum Verdict {
     Modified,
     Conflict,
     NotUndoable,
+    /// Conversion dont l'original est intact : la cible convertie peut être retirée.
+    RemoveConverted,
+    OriginalMissing,
+    OriginalModified,
+}
+
+/// Décision pure pour une conversion qui a conservé l'original. Chaque argument
+/// `*_hash` vaut `None` si le fichier est absent ou n'est pas ordinaire.
+pub fn classify_converted(
+    target_hash: Option<&str>,
+    expected_target: &str,
+    source_hash: Option<&str>,
+    expected_source: &str,
+) -> Verdict {
+    match (target_hash, source_hash) {
+        (None, _) => Verdict::Missing,
+        (Some(t), _) if t != expected_target => Verdict::Modified,
+        (_, None) => Verdict::OriginalMissing,
+        (_, Some(s)) if s != expected_source => Verdict::OriginalModified,
+        _ => Verdict::RemoveConverted,
+    }
 }
 
 /// Décision pure. `target_hash` vaut `None` si la cible est absente ou n'est
@@ -47,6 +68,7 @@ struct Totals {
     not_undoable: usize,
     errors: usize,
     dirs_created: usize,
+    removed: usize,
 }
 
 fn regular_hash(path: &Path) -> io::Result<Option<String>> {
@@ -152,8 +174,21 @@ pub fn run(cfg: &UndoConfig) -> i32 {
         } else {
             "restaurés"
         };
+        let removed = if totals.removed > 0 {
+            format!(
+                ", {} convertis {}",
+                totals.removed,
+                if cfg.dry_run {
+                    "à retirer"
+                } else {
+                    "retirés"
+                }
+            )
+        } else {
+            String::new()
+        };
         println!(
-            "\nBilan undo : {} {label}, {} absents, {} modifiés, {} conflits, {} non annulables, {} erreurs, {} dossiers {}.",
+            "\nBilan undo : {} {label}, {} absents, {} modifiés, {} conflits, {} non annulables, {} erreurs, {} dossiers {}{removed}.",
             totals.restored,
             totals.missing,
             totals.modified,
@@ -179,6 +214,10 @@ fn undo_entries(entries: &[Entry], dry_run: bool, out: &Reporter) -> Totals {
     let mut planned_dirs: BTreeSet<PathBuf> = BTreeSet::new();
     for e in entries.iter().rev() {
         let (src, dst) = (e.source.as_path(), e.target.as_path());
+        if e.converted && e.original_kept {
+            undo_converted(e, dry_run, &mut t, out);
+            continue;
+        }
         if e.converted {
             t.not_undoable += 1;
             out.line(
@@ -208,7 +247,10 @@ fn undo_entries(entries: &[Entry], dry_run: bool, out: &Reporter) -> Totals {
         };
         let source_exists = fs::symlink_metadata(src).is_ok();
         match classify(false, hash.as_deref(), &e.hash_target, source_exists) {
-            Verdict::NotUndoable => unreachable!("conversions traitées plus haut"),
+            Verdict::NotUndoable
+            | Verdict::RemoveConverted
+            | Verdict::OriginalMissing
+            | Verdict::OriginalModified => unreachable!("conversions traitées plus haut"),
             Verdict::Missing => {
                 t.missing += 1;
                 out.line(
@@ -246,6 +288,111 @@ fn undo_entries(entries: &[Entry], dry_run: bool, out: &Reporter) -> Totals {
         }
     }
     t
+}
+
+/// Retire le fichier converti si, et seulement si, l'original est intact et la
+/// cible n'a pas changé depuis le tri.
+fn undo_converted(e: &Entry, dry_run: bool, t: &mut Totals, out: &Reporter) {
+    let (src, dst) = (e.source.as_path(), e.target.as_path());
+    let (th, sh) = match (regular_hash(dst), regular_hash(src)) {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(err), _) | (_, Err(err)) => {
+            t.errors += 1;
+            out.line(
+                "erreur",
+                "ERREUR",
+                src,
+                dst,
+                true,
+                &format!("lecture : {err}"),
+            );
+            return;
+        }
+    };
+    match classify_converted(th.as_deref(), &e.hash_target, sh.as_deref(), &e.hash_source) {
+        Verdict::Missing => {
+            t.missing += 1;
+            out.line(
+                "absent",
+                "ABSENT",
+                src,
+                dst,
+                true,
+                "fichier converti absent",
+            );
+        }
+        Verdict::Modified => {
+            t.modified += 1;
+            out.line(
+                "modifie",
+                "MODIFIE",
+                src,
+                dst,
+                true,
+                "fichier converti modifié, non touché",
+            );
+        }
+        Verdict::OriginalMissing => {
+            t.missing += 1;
+            out.line(
+                "original_absent",
+                "ORIGINAL ABSENT",
+                src,
+                dst,
+                true,
+                "original absent, converti conservé",
+            );
+        }
+        Verdict::OriginalModified => {
+            t.modified += 1;
+            out.line(
+                "original_modifie",
+                "ORIGINAL MODIFIE",
+                src,
+                dst,
+                true,
+                "original modifié, converti conservé",
+            );
+        }
+        Verdict::RemoveConverted if dry_run => {
+            t.removed += 1;
+            out.line(
+                "simule",
+                "DRY-RUN",
+                src,
+                dst,
+                false,
+                "retirerait le fichier converti",
+            );
+        }
+        Verdict::RemoveConverted => match fs::remove_file(dst) {
+            Ok(()) => {
+                t.removed += 1;
+                out.line(
+                    "retire",
+                    "RETIRE",
+                    src,
+                    dst,
+                    false,
+                    "fichier converti supprimé, original intact",
+                );
+            }
+            Err(err) => {
+                t.errors += 1;
+                out.line(
+                    "erreur",
+                    "ERREUR",
+                    src,
+                    dst,
+                    true,
+                    &format!("suppression : {err}"),
+                );
+            }
+        },
+        Verdict::Restore | Verdict::Conflict | Verdict::NotUndoable => {
+            unreachable!("verdicts de déplacement")
+        }
+    }
 }
 
 fn restore(
@@ -322,6 +469,16 @@ fn restore(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classify_converted_cases() {
+        let c = classify_converted;
+        assert_eq!(c(Some("t"), "t", Some("s"), "s"), Verdict::RemoveConverted);
+        assert_eq!(c(None, "t", Some("s"), "s"), Verdict::Missing);
+        assert_eq!(c(Some("x"), "t", Some("s"), "s"), Verdict::Modified);
+        assert_eq!(c(Some("t"), "t", None, "s"), Verdict::OriginalMissing);
+        assert_eq!(c(Some("t"), "t", Some("x"), "s"), Verdict::OriginalModified);
+    }
 
     #[test]
     fn classify_all_cases() {

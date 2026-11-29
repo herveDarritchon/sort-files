@@ -243,6 +243,7 @@ sort-files -s ~/Downloads -r facture Factures --flat --on-conflict rename
 | `--content-only` | | Cherche uniquement dans le contenu texte. |
 | `--flat` | | Ne conserve pas les sous-dossiers de `SOURCE`. |
 | `-c, --compress` | | Convertit images en WebP et audio en OGG. Voir [§7](#7-compression---compress). |
+| `--keep-originals` | | Avec `--compress` : conserve l'original à sa place (aucune économie d'espace) ; la conversion devient annulable par `undo`. Voir [§7](#7-compression---compress). |
 | `--report` | `FICHIER` | Écrit le rapport d'exécution en JSON. Voir [§8](#8-rapport-dexécution). |
 | `undo` | `[JOURNAL]` | Sous-commande : annule une exécution à partir de son journal. Voir [§8.6](#86-annuler-un-tri-sort-files-undo). |
 | `--completions` | `SHELL` | Affiche le script de complétion et quitte. |
@@ -358,6 +359,10 @@ Règles de fonctionnement :
 3. Si le résultat est **plus gros ou égal** (ex. JPG converti en WebP sans perte) : le temporaire est jeté et l'original est **déplacé tel quel**. Il est compté comme « conservé tel quel ».
 4. Si la conversion échoue (fichier corrompu, outil en erreur) : la source reste intacte, l'erreur est détaillée dans le rapport.
 5. Les contrôles de conflit portent sur le **nom converti** (`photo.png` → `photo.webp`).
+
+**`--keep-originals`.** Avec `--compress --keep-originals`, l'original **n'est ni déplacé ni supprimé** : il reste dans `SOURCE`, et le fichier converti est créé dans le dossier de destination (même gestion des conflits). Le bilan indique « gain aucun (originaux conservés) », `octets_economises` vaut `0` et `totaux.originaux_conserves` compte les conversions concernées. L'option exige `--compress` (code `2` sinon) et double l'espace utilisé ; relancer le même tri reconvertira les originaux restés en place (conflit, ou suffixe avec `--on-conflict rename`).
+
+> ⚠️ **Sans `--keep-originals`, une conversion n'est pas annulable** : l'original est supprimé et `sort-files undo` ne peut pas le restaurer (`[NON ANNULABLE]`). Avec l'option, `undo` retire le fichier converti (voir [§8.6](#86-annuler-un-tri-sort-files-undo)).
 
 À savoir :
 
@@ -540,7 +545,8 @@ Les opérations sont rejouées **à l'envers** : chaque `cible` retourne vers sa
 - **cible absente** → rien n'est fait, `[ABSENT]` ;
 - **empreinte SHA-256 différente** (fichier modifié depuis le tri) → fichier non touché, `[MODIFIE]` ;
 - **source déjà occupée** → jamais d'écrasement, `[CONFLIT]` ;
-- **conversion** (`--compress`) → `[NON ANNULABLE]` : l'original a été supprimé, seul le fichier converti subsiste.
+- **conversion sans `--keep-originals`** → `[NON ANNULABLE]` : l'original a été supprimé, seul le fichier converti subsiste ;
+- **conversion avec `--keep-originals`** → le fichier converti est **supprimé** (`[RETIRE]`) à condition que son empreinte soit inchangée **et** que l'original existe encore avec son empreinte d'origine ; sinon rien n'est supprimé : `[ORIGINAL ABSENT]`, `[ORIGINAL MODIFIE]`, `[MODIFIE]` ou `[ABSENT]`. Avec `-n`, `[DRY-RUN]` ; le bilan ajoute `N convertis retirés` (ou `à retirer`).
 
 Le journal n'est jamais modifié. Relancer `undo` sur le même journal est sans danger : tout est alors rapporté `[ABSENT]`. Une dernière ligne tronquée du journal est ignorée ; toute autre anomalie (version inconnue, ligne invalide) arrête l'annulation avant tout déplacement (code `2`). Les problèmes sont écrits sur stderr (sauf avec `--format json`, où tout est sur stdout). Code de sortie : `0` si tout est restauré (ou simulé), `1` s'il reste des fichiers non restaurés, des conversions ou des erreurs, `2` si le journal est introuvable ou invalide.
 
@@ -634,7 +640,7 @@ sort-files --otherwise Divers ~/Source ~/Destination
 
 - **Pas d'écrasement.** La cible est réservée par création exclusive (`create_new`) avant le déplacement. Si elle existe déjà, ou apparaît entre-temps, c'est un **conflit** et la source reste en place ; avec `--on-conflict rename`, le fichier prend à la place un suffixe libre, sans jamais remplacer l'existant.
 - **Journal jamais écrasé, écrit opération par opération.** Voir [§8.5](#85-journal-dexécution).
-- **Annulation prudente.** `undo` ne touche jamais un fichier absent ou modifié (contrôle d'empreinte), n'écrase jamais une source existante et ne supprime rien. Voir [§8.6](#86-annuler-un-tri-sort-files-undo).
+- **Annulation prudente.** `undo` ne touche jamais un fichier absent ou modifié (contrôle d'empreinte), n'écrase jamais une source existante et ne supprime rien, sauf un fichier converti (`--keep-originals`) vérifié par empreinte, original intact. Voir [§8.6](#86-annuler-un-tri-sort-files-undo).
 - **Pas de suppression sans cible valide.** Avec `--compress`, l'original n'est supprimé qu'après écriture complète du fichier converti, non vide et plus petit.
 - **Lecture en échec = pas de déplacement.**
 - **Suppression de dossiers.** Seuls les dossiers vidés par le tri sont supprimés, avec `remove_dir` (refuse tout dossier non vide) ; jamais `SOURCE`, jamais de contenu.
