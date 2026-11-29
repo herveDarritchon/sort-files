@@ -567,7 +567,11 @@ Commandes utiles :
 
 ```sh
 cargo build                 # compilation debug
-cargo test                  # tests unitaires
+cargo test                  # tests unitaires + intégration (tests/)
 cargo build --release       # binaire optimisé
 ./target/debug/sort-files -n -s <dossier> --otherwise <dest>   # essai sans risque
 ```
+
+Tests d'intégration (`tests/`) : le binaire est lancé sur des arborescences temporaires (`tests/common/mod.rs` fournit les helpers). Les scénarios `--compress` qui convertissent réellement des médias sont ignorés (message `SKIP`) si `cwebp` ou `ffmpeg` est absent du `PATH`.
+
+Intégration continue : `.github/workflows/ci.yml` exécute build, `cargo test`, `cargo fmt --check` et `cargo clippy -D warnings` à chaque push et pull request.
