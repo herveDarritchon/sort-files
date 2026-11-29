@@ -124,6 +124,116 @@ fn invalid_regex_exits_2_and_moves_nothing() {
     assert!(sb.dest_tree().is_empty());
 }
 
+// ---------- --literal ----------
+
+#[test]
+fn literal_treats_metacharacters_as_plain_chars() {
+    let sb = sandbox();
+    sb.file("a.pdf", "x")
+        .file("xpdf", "x")
+        .file("v1+2.txt", "x")
+        .file("v12.txt", "x")
+        .file("f(1).txt", "x")
+        .file("f1.txt", "x");
+    let out = sb.run(&[
+        "--literal",
+        "-r",
+        ".pdf",
+        "Pdf",
+        "-r",
+        "1+2",
+        "Plus",
+        "-r",
+        "(1)",
+        "Par",
+    ]);
+    assert_eq!(code(&out), 0, "{}", stdout(&out));
+    assert_eq!(
+        sb.dest_tree(),
+        set(&[
+            "Pdf/",
+            "Pdf/a.pdf",
+            "Plus/",
+            "Plus/v1+2.txt",
+            "Par/",
+            "Par/f(1).txt"
+        ])
+    );
+    assert_eq!(sb.src_tree(), set(&["xpdf", "v12.txt", "f1.txt"]));
+}
+
+#[test]
+fn literal_rule_not_and_ignore_case() {
+    let sb = sandbox();
+    sb.file("a.b", "x").file("axb", "x");
+    let out = sb.run(&["--literal", "-i", "--rule-not", "A.B", "Autres"]);
+    assert_eq!(code(&out), 0, "{}", stdout(&out));
+    assert_eq!(sb.dest_tree(), set(&["Autres/", "Autres/axb"]));
+}
+
+#[test]
+fn literal_gives_same_classification_as_old_substring_matching() {
+    let sb = sandbox();
+    sb.file("Docs.v2/note.txt", "x")
+        .file("rapport (final).txt", "x")
+        .file("budget[2024].txt", "x")
+        .file("memo.txt", "contient a|b ici")
+        .file("autre.txt", "rien");
+    let out = sb.run(&[
+        "--literal",
+        "-r",
+        ".v2",
+        "V2",
+        "-r",
+        "(FINAL)",
+        "Final",
+        "-r",
+        "[2024]",
+        "Annee",
+        "-r",
+        "a|b",
+        "Alt",
+        "--rule-not",
+        "memo",
+        "Reste",
+        "-i",
+    ]);
+    assert_eq!(code(&out), 0, "{}", stdout(&out));
+    assert_eq!(
+        sb.dest_tree(),
+        set(&[
+            "V2/",
+            "V2/Docs.v2/",
+            "V2/Docs.v2/note.txt",
+            "Final/",
+            "Final/rapport (final).txt",
+            "Annee/",
+            "Annee/budget[2024].txt",
+            "Alt/",
+            "Alt/memo.txt",
+            "Reste/",
+            "Reste/autre.txt"
+        ])
+    );
+    assert!(sb.src_tree().is_empty());
+}
+
+#[test]
+fn without_literal_regex_behavior_unchanged() {
+    let sb = sandbox();
+    sb.file("a.pdf", "x")
+        .file("xpdf", "x")
+        .file("f(1).txt", "x");
+    let out = sb.run(&["-r", ".pdf", "Pdf"]);
+    assert_eq!(code(&out), 0);
+    assert_eq!(sb.dest_tree(), set(&["Pdf/", "Pdf/a.pdf", "Pdf/xpdf"]));
+    let out = sb.run(&["-r", "(", "X"]);
+    assert_eq!(code(&out), 2);
+    let out = sb.run(&["--literal", "-r", "(", "X"]);
+    assert_eq!(code(&out), 0);
+    assert!(sb.dest_tree().contains("X/f(1).txt"));
+}
+
 // ---------- Dossier qui entraîne ses fichiers ----------
 
 #[test]
