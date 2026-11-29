@@ -1,25 +1,14 @@
-//! Analyse des arguments (même syntaxe que `tri_fichiers.sh`).
+//! Analyse des arguments (même syntaxe que `tri_fichiers.sh`) avec clap.
 
-pub const HELP: &str = r#"Usage : sort-files --source SOURCE [options] --rule CHAINE DOSSIER ...
+use clap::builder::styling::{AnsiColor, Styles};
+use clap::error::ErrorKind;
+use clap::{ArgAction, ArgMatches, Command, CommandFactory, FromArgMatches, Parser};
+use clap_complete::Shell;
 
-Parcourt SOURCE récursivement et déplace les fichiers ordinaires vers le
-répertoire de la première règle satisfaite. Les liens source ne sont pas suivis.
+const ABOUT: &str = "Parcourt SOURCE récursivement et déplace les fichiers ordinaires vers le \
+répertoire de la première règle satisfaite. Les liens source ne sont pas suivis.";
 
-Options :
-  -h, --help                    Afficher cette aide
-  -s, --source SOURCE           Répertoire à analyser (obligatoire)
-  -d, --destination RACINE      Racine facultative des destinations relatives
-  -n, --dry-run                 Simuler sans modifier source ni destination
-  -r, --rule CHAINE DOSSIER     CHAINE présente dans le nom OU le texte
-      --rule-not CHAINE DOSSIER CHAINE absente du nom ET du texte (si texte)
-      --otherwise DOSSIER       Destination des fichiers sans règle satisfaite
-  -i, --ignore-case             Ignorer la casse
-  -q, --hide-unmatched          Masquer les logs des fichiers non classés
-  -p, --dashboard               Progression et bilan par destination, sans logs individuels
-      --name-only               Chercher uniquement dans le nom
-      --content-only            Chercher uniquement dans le contenu textuel
-      --flat                    Ne pas conserver les sous-dossiers de SOURCE
-
+const NOTES: &str = "\
 Les chaînes sont littérales (pas des expressions régulières).
 DOSSIER peut être absolu ou relatif au dossier courant (ou à --destination).
 Les destinations absolues sont indépendantes de --destination.
@@ -37,13 +26,87 @@ La recherche textuelle porte sur les octets du fichier (littéral).
 L'ancienne syntaxe [options] SOURCE DESTINATION reste acceptée.
 
 Exemples :
-  sort-files -n -i -q -p --source ~/Downloads \
-      --rule 'cof2' ~/Documents/JdR/COF2 \
+  sort-files -n -i -q -p --source ~/Downloads \\
+      --rule 'cof2' ~/Documents/JdR/COF2 \\
       --rule 'tor2' ~/Documents/JdR/'The One Ring'/Documents
 
-  sort-files -s ~/Downloads -d ~/Archives --flat \
-      -r 'facture' 'Admin/Factures' --otherwise 'A_trier'
-"#;
+  sort-files -s ~/Downloads -d ~/Archives --flat \\
+      -r 'facture' 'Admin/Factures' --otherwise 'A_trier'";
+
+const STYLES: Styles = Styles::styled()
+    .header(AnsiColor::Yellow.on_default().bold())
+    .usage(AnsiColor::Yellow.on_default().bold())
+    .literal(AnsiColor::Green.on_default().bold())
+    .placeholder(AnsiColor::Cyan.on_default());
+
+fn text(s: &str) -> Result<String, String> {
+    if s.is_empty() {
+        Err("La chaîne ne doit pas être vide.".into())
+    } else if s.contains('\n') {
+        Err("Les chaînes multilignes ne sont pas prises en charge.".into())
+    } else {
+        Ok(s.to_string())
+    }
+}
+
+#[derive(Parser)]
+#[command(
+    name = "sort-files",
+    about = ABOUT,
+    after_help = NOTES,
+    override_usage = "sort-files --source SOURCE [options] --rule CHAINE DOSSIER ...",
+    styles = STYLES,
+    disable_help_flag = true
+)]
+struct Cli {
+    /// Afficher cette aide
+    #[arg(short = 'h', long, action = ArgAction::Help)]
+    help: Option<bool>,
+    /// Répertoire à analyser (obligatoire)
+    #[arg(short = 's', long, value_name = "SOURCE", value_parser = text)]
+    source: Option<String>,
+    /// Racine facultative des destinations relatives
+    #[arg(short = 'd', long, value_name = "RACINE", value_parser = text)]
+    destination: Option<String>,
+    /// Simuler sans modifier source ni destination
+    #[arg(short = 'n', long)]
+    dry_run: bool,
+    /// CHAINE présente dans le nom OU le texte
+    #[arg(short = 'r', long = "rule", num_args = 2, value_names = ["CHAINE", "DOSSIER"],
+          action = ArgAction::Append, value_parser = text)]
+    rule: Vec<String>,
+    /// CHAINE absente du nom ET du texte (si texte)
+    #[arg(long = "rule-not", num_args = 2, value_names = ["CHAINE", "DOSSIER"],
+          action = ArgAction::Append, value_parser = text)]
+    rule_not: Vec<String>,
+    /// Destination des fichiers sans règle satisfaite
+    #[arg(long, value_name = "DOSSIER", value_parser = text)]
+    otherwise: Option<String>,
+    /// Ignorer la casse
+    #[arg(short = 'i', long)]
+    ignore_case: bool,
+    /// Masquer les logs des fichiers non classés
+    #[arg(short = 'q', long)]
+    hide_unmatched: bool,
+    /// Progression et bilan par destination, sans logs individuels
+    #[arg(short = 'p', long)]
+    dashboard: bool,
+    /// Chercher uniquement dans le nom
+    #[arg(long, conflicts_with = "content_only")]
+    name_only: bool,
+    /// Chercher uniquement dans le contenu textuel
+    #[arg(long)]
+    content_only: bool,
+    /// Ne pas conserver les sous-dossiers de SOURCE
+    #[arg(long)]
+    flat: bool,
+    /// Générer le script de complétion pour un shell
+    #[arg(long, value_name = "SHELL")]
+    completions: Option<Shell>,
+    /// Ancienne syntaxe : SOURCE DESTINATION
+    #[arg(value_name = "SOURCE DESTINATION", hide = true)]
+    positional: Vec<String>,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -80,155 +143,94 @@ pub struct Config {
 }
 
 pub enum Parsed {
-    Help,
     Run(Box<Config>),
+    Completions(Shell),
 }
 
-pub fn parse(args: &[String]) -> Result<Parsed, String> {
-    let mut rules = Vec::new();
-    let mut positional: Vec<String> = Vec::new();
-    let (mut dry_run, mut ignore_case, mut flat) = (false, false, false);
-    let (mut hide_unmatched, mut dashboard) = (false, false);
-    let mut mode = SearchMode::Both;
-    let mut otherwise: Option<String> = None;
-    let mut source: Option<String> = None;
-    let mut root: Option<String> = None;
+pub fn command() -> Command {
+    Cli::command()
+}
 
-    let mut i = 0;
-    while i < args.len() {
-        let arg = args[i].as_str();
-        match arg {
-            "-h" | "--help" => return Ok(Parsed::Help),
-            "-n" | "--dry-run" => {
-                dry_run = true;
-                i += 1;
-            }
-            "-i" | "--ignore-case" => {
-                ignore_case = true;
-                i += 1;
-            }
-            "--flat" => {
-                flat = true;
-                i += 1;
-            }
-            "-q" | "--hide-unmatched" => {
-                hide_unmatched = true;
-                i += 1;
-            }
-            "-p" | "--dashboard" => {
-                dashboard = true;
-                i += 1;
-            }
-            "-s" | "--source" => {
-                let v = args.get(i + 1).filter(|v| !v.is_empty());
-                let v = v.ok_or_else(|| format!("{arg} attend un répertoire."))?;
-                if source.is_some() {
-                    return Err("SOURCE indiquée plusieurs fois.".into());
-                }
-                source = Some(v.clone());
-                i += 2;
-            }
-            "-d" | "--destination" => {
-                let v = args.get(i + 1).filter(|v| !v.is_empty());
-                let v = v.ok_or_else(|| format!("{arg} attend un répertoire."))?;
-                if root.is_some() {
-                    return Err("DESTINATION indiquée plusieurs fois.".into());
-                }
-                root = Some(v.clone());
-                i += 2;
-            }
-            "--name-only" | "--content-only" => {
-                let wanted = if arg == "--name-only" {
-                    SearchMode::Name
-                } else {
-                    SearchMode::Content
-                };
-                if mode != SearchMode::Both && mode != wanted {
-                    return Err("Modes de recherche incompatibles.".into());
-                }
-                mode = wanted;
-                i += 1;
-            }
-            "-r" | "--rule" | "--rule-not" => {
-                if args.len() < i + 3 {
-                    return Err(format!("{arg} attend une chaîne et un dossier."));
-                }
-                let (pattern, folder) = (&args[i + 1], &args[i + 2]);
-                if pattern.is_empty() {
-                    return Err("La chaîne ne doit pas être vide.".into());
-                }
-                if pattern.contains('\n') {
-                    return Err("Les chaînes multilignes ne sont pas prises en charge.".into());
-                }
-                if folder.is_empty() {
-                    return Err("Dossier de règle vide.".into());
-                }
-                rules.push(Rule {
-                    pattern: pattern.clone(),
-                    folder: folder.clone(),
-                    kind: if arg == "--rule-not" { Kind::Not } else { Kind::Yes },
-                });
-                i += 3;
-            }
-            "--otherwise" => {
-                let v = args
-                    .get(i + 1)
-                    .ok_or_else(|| "--otherwise attend un dossier.".to_string())?;
-                if v.is_empty() {
-                    return Err("Dossier de repli vide.".into());
-                }
-                otherwise = Some(v.clone());
-                i += 2;
-            }
-            "--" => {
-                positional.extend(args[i + 1..].iter().cloned());
-                break;
-            }
-            _ if arg.starts_with('-') => {
-                return Err(format!("Option inconnue : {arg} (voir --help)"));
-            }
-            _ => {
-                positional.push(args[i].clone());
-                i += 1;
-            }
-        }
+/// `args[0]` est le nom du programme. Les erreurs clap s'affichent via `exit()`.
+pub fn parse_from(args: &[String]) -> Result<Parsed, clap::Error> {
+    let mut cmd = Cli::command();
+    let matches = cmd.try_get_matches_from_mut(args)?;
+    let cli = Cli::from_arg_matches(&matches).map_err(|e| e.format(&mut cmd))?;
+    if let Some(shell) = cli.completions {
+        return Ok(Parsed::Completions(shell));
     }
+    let fail = |cmd: &mut Command, msg: &str| cmd.error(ErrorKind::ValueValidation, msg);
 
+    let mut rules = ordered_rules(&matches, "rule", Kind::Yes, &cli.rule);
+    rules.extend(ordered_rules(&matches, "rule_not", Kind::Not, &cli.rule_not));
+    rules.sort_by_key(|(i, _)| *i);
+    let rules: Vec<Rule> = rules.into_iter().map(|(_, r)| r).collect();
+
+    let (mut source, mut root) = (cli.source, cli.destination);
     // Compatibilité avec l'ancienne syntaxe positionnelle.
-    if !positional.is_empty() {
-        if positional.len() != 2 || source.is_some() || root.is_some() {
-            return Err(
-                "Utiliser --source (et éventuellement --destination), ou SOURCE DESTINATION."
-                    .into(),
-            );
+    if !cli.positional.is_empty() {
+        if cli.positional.len() != 2 || source.is_some() || root.is_some() {
+            return Err(fail(
+                &mut cmd,
+                "Utiliser --source (et éventuellement --destination), ou SOURCE DESTINATION.",
+            ));
         }
-        root = positional.pop();
-        source = positional.pop();
+        source = Some(cli.positional[0].clone());
+        root = Some(cli.positional[1].clone());
     }
-    let source = source.ok_or_else(|| "Indiquer --source SOURCE (voir --help).".to_string())?;
-    if rules.is_empty() && otherwise.is_none() {
-        return Err("Indiquer au moins une règle ou --otherwise.".into());
+    let Some(source) = source else {
+        return Err(fail(&mut cmd, "Indiquer --source SOURCE (voir --help)."));
+    };
+    if rules.is_empty() && cli.otherwise.is_none() {
+        return Err(fail(&mut cmd, "Indiquer au moins une règle ou --otherwise."));
     }
+    let mode = match (cli.name_only, cli.content_only) {
+        (true, _) => SearchMode::Name,
+        (_, true) => SearchMode::Content,
+        _ => SearchMode::Both,
+    };
     Ok(Parsed::Run(Box::new(Config {
         rules,
-        otherwise,
+        otherwise: cli.otherwise,
         source,
         root,
-        dry_run,
-        ignore_case,
-        flat,
+        dry_run: cli.dry_run,
+        ignore_case: cli.ignore_case,
+        flat: cli.flat,
         mode,
-        hide_unmatched,
-        dashboard,
+        hide_unmatched: cli.hide_unmatched,
+        dashboard: cli.dashboard,
     })))
+}
+
+/// Associe chaque paire (CHAINE, DOSSIER) à l'index de sa première valeur sur la
+/// ligne de commande, pour conserver l'ordre entre --rule et --rule-not.
+fn ordered_rules(m: &ArgMatches, id: &str, kind: Kind, values: &[String]) -> Vec<(usize, Rule)> {
+    let indices: Vec<usize> = m.indices_of(id).map(|i| i.collect()).unwrap_or_default();
+    values
+        .chunks(2)
+        .zip(indices.chunks(2))
+        .map(|(v, i)| {
+            (
+                i[0],
+                Rule {
+                    pattern: v[0].clone(),
+                    folder: v[1].clone(),
+                    kind,
+                },
+            )
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn p(a: &[&str]) -> Result<Parsed, String> {
-        parse(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    fn p(a: &[&str]) -> Result<Parsed, clap::Error> {
+        let mut v = vec!["sort-files".to_string()];
+        v.extend(a.iter().map(|s| s.to_string()));
+        parse_from(&v)
     }
 
     fn cfg(a: &[&str]) -> Config {
@@ -240,10 +242,20 @@ mod tests {
 
     #[test]
     fn rules_keep_order_and_kind() {
-        let c = cfg(&["-s", "src", "-r", "a", "A", "--rule-not", "b", "B", "-n", "-i"]);
-        assert_eq!(c.rules.len(), 2);
+        let c = cfg(&[
+            "-s", "src", "-r", "a", "A", "--rule-not", "b", "B", "-r", "c", "C", "-n", "-i",
+        ]);
+        let pats: Vec<_> = c.rules.iter().map(|r| r.pattern.as_str()).collect();
+        assert_eq!(pats, ["a", "b", "c"]);
         assert_eq!(c.rules[1].kind, Kind::Not);
         assert!(c.dry_run && c.ignore_case);
+    }
+
+    #[test]
+    fn rule_not_before_rule() {
+        let c = cfg(&["-s", "s", "--rule-not", "x", "X", "-r", "y", "Y"]);
+        assert_eq!(c.rules[0].pattern, "x");
+        assert_eq!(c.rules[1].pattern, "y");
     }
 
     #[test]
@@ -260,7 +272,9 @@ mod tests {
         assert!(p(&["-s", "x", "-s", "y", "--otherwise", "z"]).is_err());
         assert!(p(&["-s", "x", "--name-only", "--content-only", "--otherwise", "z"]).is_err());
         assert!(p(&["-s", "x", "-r", "", "A"]).is_err());
+        assert!(p(&["-s", "x", "-r", "a\nb", "A"]).is_err());
         assert!(p(&["-s", "x", "--bogus"]).is_err());
-        assert!(matches!(p(&["-h"]), Ok(Parsed::Help)));
+        assert!(p(&["-s", "x", "a", "b", "--otherwise", "z"]).is_err());
+        assert!(p(&["--completions", "zsh"]).is_ok());
     }
 }

@@ -4,7 +4,7 @@ use crate::cli::{Config, Kind};
 use crate::matcher::FileMatch;
 use crate::paths::check_directory_path;
 use crate::scan;
-use crate::ui::{self, Progress, Style};
+use crate::ui;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -278,13 +278,13 @@ pub fn run(
     otherwise: Option<PathBuf>,
     root: &Path,
 ) -> i32 {
-    let style = Style::detect();
     let dashboard = cfg.dashboard;
-    let (action_label, label) = if cfg.dry_run {
-        ("Prevu", "déplacements prévus")
+    let label = if cfg.dry_run {
+        "déplacements prévus"
     } else {
-        ("Deplace", "fichiers déplacés")
+        "fichiers déplacés"
     };
+    let n_dests = rules_len_distinct(&rules, otherwise.as_deref());
     let mut engine = Engine::new(cfg, src.clone(), rules, otherwise);
 
     if dashboard {
@@ -297,31 +297,23 @@ pub fn run(
     }
     engine.stats.total = files.len();
 
-    let mut progress = Progress::new(dashboard, style);
+    let mut reporter = ui::make_reporter(dashboard, cfg.dry_run, root, n_dests);
     if dashboard {
-        if cfg.dry_run {
-            println!("\nMODE SIMULATION — aucun déplacement réel");
-        } else {
-            println!("\nMODE DEPLACEMENT");
-        }
-        println!("NC = non classés ; C = conflits ; E = erreurs");
-        progress.update(&engine.stats, action_label);
+        println!();
+        reporter.update(&engine.stats);
     }
     for path in &files {
         engine.process_file(path);
         engine.stats.processed += 1;
-        progress.update(&engine.stats, action_label);
+        reporter.update(&engine.stats);
     }
-    progress.finish();
+    reporter.finish(&engine.stats);
 
     if !dashboard && !inventory_ok {
         eprintln!("[ERREUR] Parcours de la source incomplet.");
         engine.stats.errors += 1;
     }
     let st = &engine.stats;
-    if dashboard {
-        ui::render_dashboard(st, cfg.dry_run, root, style);
-    }
     println!(
         "\nBilan : {} {label}, {} non classés, {} conflits, {} erreurs.",
         st.moved, st.unmatched, st.skipped, st.errors
@@ -330,6 +322,15 @@ pub fn run(
         print_details(st);
     }
     if st.errors == 0 && st.skipped == 0 { 0 } else { 1 }
+}
+
+/// Nombre de destinations distinctes (règles partageant un dossier fusionnées).
+fn rules_len_distinct(rules: &[ResolvedRule], otherwise: Option<&Path>) -> usize {
+    let mut dirs: Vec<&Path> = rules.iter().map(|r| r.folder.as_path()).collect();
+    dirs.extend(otherwise);
+    dirs.sort();
+    dirs.dedup();
+    dirs.len()
 }
 
 fn print_details(st: &Stats) {

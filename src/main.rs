@@ -16,14 +16,15 @@ fn fail(msg: &str) -> ! {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let cfg: Config = match cli::parse(&args) {
-        Ok(Parsed::Help) => {
-            print!("{}", cli::HELP);
+    let args: Vec<String> = std::env::args().collect();
+    let cfg: Config = match cli::parse_from(&args) {
+        Ok(Parsed::Run(c)) => *c,
+        Ok(Parsed::Completions(shell)) => {
+            let mut cmd = cli::command();
+            clap_complete::generate(shell, &mut cmd, "sort-files", &mut std::io::stdout());
             return;
         }
-        Ok(Parsed::Run(c)) => *c,
-        Err(e) => fail(&e),
+        Err(e) => e.exit(),
     };
 
     let src = match std::fs::canonicalize(&cfg.source) {
