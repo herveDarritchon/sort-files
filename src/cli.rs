@@ -23,6 +23,12 @@ Les fichiers existants ne sont jamais volontairement écrasés.
 SOURCE et les dossiers cibles ne doivent pas être imbriqués.
 Les contenus binaires (PDF, Office, images, etc.) ne sont pas extraits.
 La recherche textuelle porte sur les octets du fichier (littéral).
+--compress : images (png, jpg, tiff) -> WebP sans perte, audio (mp3, wav, flac,
+m4a, aac, aiff, wma) -> OGG (Opus 192 kbps) ; texte, PDF, DOCX etc. sont déplacés tels quels.
+L'original est supprimé après conversion ; s'il est plus petit que le résultat, il est
+simplement déplacé. mp3/jpg -> conversion avec perte vers avec perte. Exige cwebp et ffmpeg (libopus).
+--report FICHIER écrit un rapport JSON (totaux, destinations, types, erreurs) ;
+le fichier ne doit pas exister et ne doit pas se trouver dans SOURCE.
 L'ancienne syntaxe [options] SOURCE DESTINATION reste acceptée.
 
 Exemples :
@@ -100,6 +106,12 @@ struct Cli {
     /// Ne pas conserver les sous-dossiers de SOURCE
     #[arg(long)]
     flat: bool,
+    /// Convertir images en WebP et audio en OGG (nécessite cwebp, ffmpeg)
+    #[arg(short = 'c', long)]
+    compress: bool,
+    /// Écrire le rapport d'exécution au format JSON (fichier inexistant)
+    #[arg(long, value_name = "FICHIER", value_parser = text)]
+    report: Option<String>,
     /// Générer le script de complétion pour un shell
     #[arg(long, value_name = "SHELL")]
     completions: Option<Shell>,
@@ -140,6 +152,8 @@ pub struct Config {
     pub mode: SearchMode,
     pub hide_unmatched: bool,
     pub dashboard: bool,
+    pub compress: bool,
+    pub report: Option<String>,
 }
 
 pub enum Parsed {
@@ -200,6 +214,8 @@ pub fn parse_from(args: &[String]) -> Result<Parsed, clap::Error> {
         mode,
         hide_unmatched: cli.hide_unmatched,
         dashboard: cli.dashboard,
+        compress: cli.compress,
+        report: cli.report,
     })))
 }
 
@@ -248,7 +264,8 @@ mod tests {
         let pats: Vec<_> = c.rules.iter().map(|r| r.pattern.as_str()).collect();
         assert_eq!(pats, ["a", "b", "c"]);
         assert_eq!(c.rules[1].kind, Kind::Not);
-        assert!(c.dry_run && c.ignore_case);
+        assert!(c.dry_run && c.ignore_case && !c.compress);
+        assert!(cfg(&["-s", "s", "-c", "--otherwise", "o"]).compress);
     }
 
     #[test]

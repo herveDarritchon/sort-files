@@ -1,7 +1,9 @@
 mod cli;
+mod convert;
 mod engine;
 mod matcher;
 mod paths;
+mod report;
 mod scan;
 mod ui;
 
@@ -27,6 +29,12 @@ fn main() {
         Err(e) => e.exit(),
     };
 
+    if cfg.compress && !cfg.dry_run
+        && let Err(e) = convert::check_tools()
+    {
+        fail(&e);
+    }
+
     let src = match std::fs::canonicalize(&cfg.source) {
         Ok(p) if p.is_dir() => p,
         _ => fail("SOURCE inaccessible."),
@@ -47,6 +55,23 @@ fn main() {
         let dest = paths::resolve_directory(&full, &cwd)?;
         paths::validate_destination(&dest, &src).then_some(dest)
     };
+
+    let report_path = cfg.report.as_ref().map(|r| {
+        let p = Path::new(r);
+        let full = if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) };
+        let parent = full.parent().and_then(|d| std::fs::canonicalize(d).ok());
+        let Some(parent) = parent.filter(|d| d.is_dir()) else {
+            fail(&format!("Dossier du rapport inexistant : {r}"));
+        };
+        let file = parent.join(full.file_name().unwrap_or_default());
+        if std::fs::symlink_metadata(&file).is_ok() {
+            fail(&format!("Le fichier de rapport existe déjà : {r}"));
+        }
+        if file.starts_with(&src) {
+            fail("Le fichier de rapport ne doit pas être dans SOURCE.");
+        }
+        file
+    });
 
     // Valider toutes les cibles avant de déplacer le moindre fichier.
     let rules: Vec<ResolvedRule> = cfg
@@ -71,5 +96,5 @@ fn main() {
         })
     });
 
-    exit(engine::run(&cfg, src, rules, otherwise, &root));
+    exit(engine::run(&cfg, src, rules, otherwise, &root, report_path.as_deref()));
 }

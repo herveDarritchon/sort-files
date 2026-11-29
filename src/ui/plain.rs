@@ -1,6 +1,6 @@
 //! Rendu texte (ANSI manuel) : repli hors TTY, `NO_COLOR` ou terminal trop petit.
 
-use super::{Reporter, Style, dest_label, thousands};
+use super::{Reporter, Style, dest_detail, dest_label, fmt_duration, gain_txt, human_bytes, print_sections, rate_txt, thousands};
 use crate::engine::Stats;
 use std::io::{Write, stdout};
 use std::path::{Path, PathBuf};
@@ -101,8 +101,9 @@ impl Progress {
         let filled = (percent / 5) as usize;
         let bar_txt = format!("{}{}", "#".repeat(filled), "-".repeat(20 - filled));
         let tail = format!(
-            "{:>3}% | {}/{} | {}:{} | NC:{} | C:{} | E:{}",
-            percent, st.processed, st.total, action_label, st.moved, st.unmatched, st.skipped, st.errors
+            "{:>3}% | {}/{} | {}:{} | NC:{} | C:{} | E:{} | {} | {}",
+            percent, st.processed, st.total, action_label, st.moved, st.unmatched, st.skipped, st.errors,
+            human_bytes(st.bytes_in), rate_txt(st)
         );
         let mut out = stdout().lock();
         if self.live {
@@ -186,23 +187,37 @@ fn render_dashboard(st: &Stats, dry_run: bool, root: &Path, style: Style) {
     ));
 
     let cw = (width - 1) / 2;
+    let cw3 = (width - 2) / 3;
     let moved_label = if dry_run { "Déplacements prévus" } else { "Fichiers déplacés" };
     let nc_color = "38;2;170;170;180";
     let c_color = if st.skipped > 0 { "38;2;230;190;80" } else { nc_color };
     let e_color = if st.errors > 0 { "38;2;230;100;100" } else { nc_color };
-    let row = |a: [String; 4], b: [String; 4]| -> String {
+    let row = |cards: Vec<[String; 4]>| -> String {
         (0..4)
-            .map(|i| format!("{} {}\n", a[i], b[i]))
+            .map(|i| {
+                let l: Vec<&str> = cards.iter().map(|c| c[i].as_str()).collect();
+                l.join(" ") + "\n"
+            })
             .collect::<String>()
     };
-    o.push_str(&row(
+    o.push_str(&row(vec![
         card(style, cw, &thousands(st.moved), "38;2;80;200;140", moved_label),
         card(style, cw, &thousands(st.unmatched), nc_color, "Non classés"),
-    ));
-    o.push_str(&row(
+    ]));
+    o.push_str(&row(vec![
         card(style, cw, &thousands(st.skipped), c_color, "Conflits"),
         card(style, cw, &thousands(st.errors), e_color, "Erreurs"),
-    ));
+    ]));
+    let dur = format!("{} · {}", fmt_duration(st.elapsed_now()), rate_txt(st));
+    let mut third = vec![
+        card(style, cw3, &human_bytes(st.bytes_in), nc_color, "Volume traité"),
+        card(style, cw3, &dur, nc_color, "Durée · débit"),
+    ];
+    if st.compress {
+        let g = if st.dry_run { "—".to_string() } else { gain_txt(st) };
+        third.push(card(style, cw3, &g, "38;2;80;200;140", "Gain de compression"));
+    }
+    o.push_str(&row(third));
 
     o.push_str(&format!("\n{}\n", style.bold("BILAN PAR DESTINATION")));
     let max = st.dests.iter().map(|d| d.moved).max().unwrap_or(0).max(1);
@@ -234,6 +249,7 @@ fn render_dashboard(st: &Stats, dry_run: bool, root: &Path, style: Style) {
                 if d.errors > 1 { "s" } else { "" }
             ))
         ));
+        o.push_str(&format!("{}\n", style.grey(&dest_detail(d, st))));
     }
     if st.read_errors > 0 {
         o.push_str(&format!(
@@ -244,6 +260,9 @@ fn render_dashboard(st: &Stats, dry_run: bool, root: &Path, style: Style) {
             ))
         ));
     }
+    print!("{o}");
+    print_sections(st, style);
+    let mut o = String::new();
     o.push_str(&format!("\n{}\n", style.dim(&"─".repeat(width))));
     let footer = match (dry_run, st.errors > 0) {
         (_, true) => style.red("Terminé avec des erreurs."),

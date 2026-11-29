@@ -1,13 +1,17 @@
 //! Classement et déplacement des fichiers (port de `process_file`).
 
 use crate::cli::{Config, Kind};
+use crate::convert::{self, Media};
 use crate::matcher::FileMatch;
 use crate::paths::check_directory_path;
 use crate::scan;
 use crate::ui;
 use std::fs::{self, OpenOptions};
+use std::collections::BTreeMap;
+use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 pub struct ResolvedRule {
     pub pattern: String,
@@ -15,12 +19,48 @@ pub struct ResolvedRule {
     pub kind: Kind,
 }
 
+#[derive(Default)]
 pub struct Dest {
     pub dir: PathBuf,
     pub moved: usize,
     pub skipped: usize,
     pub errors: usize,
+    pub bytes_in: u64,
+    pub bytes_out: u64,
+    pub converted: usize,
+    pub kept_original: usize,
 }
+
+/// Conflit ou erreur détaillé (source, cible éventuelle, cause).
+pub struct Diag {
+    pub source: String,
+    pub target: Option<String>,
+    pub cause: String,
+}
+
+impl fmt::Display for Diag {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "  Source : {}", self.source)?;
+        if let Some(t) = &self.target {
+            writeln!(f, "  Cible  : {t}")?;
+        }
+        writeln!(f, "  Cause  : {}", self.cause)
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+pub struct ExtStat {
+    pub count: usize,
+    pub bytes: u64,
+}
+
+pub struct Saving {
+    pub path: PathBuf,
+    pub before: u64,
+    pub after: u64,
+}
+
+const TOP_SAVINGS: usize = 5;
 
 #[derive(Default)]
 pub struct Stats {
@@ -29,22 +69,70 @@ pub struct Stats {
     pub errors: usize,
     pub unmatched: usize,
     pub read_errors: usize,
+    pub converted: usize,
+    pub kept_original: usize,
+    pub saved_bytes: u64,
+    /// Taille source des seuls fichiers convertis (base du % de gain).
+    pub converted_in: u64,
+    pub bytes_in: u64,
+    pub bytes_out: u64,
+    pub compress: bool,
+    pub dry_run: bool,
+    pub started: Option<Instant>,
+    pub elapsed: Duration,
+    pub by_ext: BTreeMap<String, ExtStat>,
+    pub unmatched_ext: BTreeMap<String, usize>,
+    pub top_savings: Vec<Saving>,
     pub processed: usize,
     pub total: usize,
     pub dests: Vec<Dest>,
-    pub conflict_details: Vec<String>,
-    pub error_details: Vec<String>,
+    pub conflict_details: Vec<Diag>,
+    pub error_details: Vec<Diag>,
 }
 
 impl Stats {
+    /// Durée écoulée (figée une fois le traitement terminé).
+    pub fn elapsed_now(&self) -> Duration {
+        if !self.elapsed.is_zero() {
+            self.elapsed
+        } else {
+            self.started.map(|t| t.elapsed()).unwrap_or_default()
+        }
+    }
+
+    /// Enregistre un fichier traité avec succès. `after` = None en simulation.
+    fn add_done(&mut self, idx: Option<usize>, ext: &str, path: &Path, before: u64, after: Option<u64>, converted: bool, kept: bool) {
+        self.bytes_in += before;
+        self.bytes_out += after.unwrap_or(0);
+        let e = self.by_ext.entry(ext.to_string()).or_default();
+        e.count += 1;
+        e.bytes += before;
+        if converted {
+            self.converted += 1;
+            if let Some(a) = after {
+                self.converted_in += before;
+                self.saved_bytes += before.saturating_sub(a);
+                self.top_savings.push(Saving { path: path.to_path_buf(), before, after: a });
+                self.top_savings
+                    .sort_by_key(|s| std::cmp::Reverse(s.before.saturating_sub(s.after)));
+                self.top_savings.truncate(TOP_SAVINGS);
+            }
+        }
+        if kept {
+            self.kept_original += 1;
+        }
+        if let Some(i) = idx {
+            let d = &mut self.dests[i];
+            d.bytes_in += before;
+            d.bytes_out += after.unwrap_or(0);
+            d.converted += converted as usize;
+            d.kept_original += kept as usize;
+        }
+    }
+
     fn register(&mut self, dir: &Path) {
         if !self.dests.iter().any(|d| d.dir == dir) {
-            self.dests.push(Dest {
-                dir: dir.to_path_buf(),
-                moved: 0,
-                skipped: 0,
-                errors: 0,
-            });
+            self.dests.push(Dest { dir: dir.to_path_buf(), ..Dest::default() });
         }
     }
 }
@@ -63,6 +151,9 @@ pub struct Engine<'a> {
     otherwise: Option<PathBuf>,
     pub stats: Stats,
     planned: Vec<(PathBuf, PathBuf)>,
+    /// Taille et extension du fichier en cours de traitement.
+    cur_size: u64,
+    cur_ext: String,
 }
 
 impl<'a> Engine<'a> {
@@ -72,7 +163,7 @@ impl<'a> Engine<'a> {
         rules: Vec<ResolvedRule>,
         otherwise: Option<PathBuf>,
     ) -> Self {
-        let mut stats = Stats::default();
+        let mut stats = Stats { compress: cfg.compress, dry_run: cfg.dry_run, ..Stats::default() };
         for r in &rules {
             stats.register(&r.folder);
         }
@@ -86,15 +177,17 @@ impl<'a> Engine<'a> {
             otherwise,
             stats,
             planned: Vec::new(),
+            cur_size: 0,
+            cur_ext: String::new(),
         }
     }
 
     fn diagnostic(&mut self, conflict: bool, source: &Path, target: Option<&Path>, reason: &str) {
-        let mut msg = format!("  Source : {}\n", source.display());
-        if let Some(t) = target {
-            msg.push_str(&format!("  Cible  : {}\n", t.display()));
-        }
-        msg.push_str(&format!("  Cause  : {reason}\n"));
+        let msg = Diag {
+            source: source.display().to_string(),
+            target: target.map(|t| t.display().to_string()),
+            cause: reason.to_string(),
+        };
         if self.cfg.dashboard {
             if conflict {
                 self.stats.conflict_details.push(msg);
@@ -144,6 +237,11 @@ impl<'a> Engine<'a> {
 
     pub fn process_file(&mut self, path: &Path) {
         let dashboard = self.cfg.dashboard;
+        self.cur_size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        self.cur_ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_else(|| "(sans)".to_string());
         let target_folder = match self.classify(path) {
             Ok(t) => t,
             Err(reason) => {
@@ -158,6 +256,7 @@ impl<'a> Engine<'a> {
                 println!("[NON CLASSE] {}", path.display());
             }
             self.stats.unmatched += 1;
+            *self.stats.unmatched_ext.entry(self.cur_ext.clone()).or_default() += 1;
             return;
         };
         let idx = self.dest_index(&base_folder);
@@ -169,7 +268,11 @@ impl<'a> Engine<'a> {
             target_dir = target_dir.join(parent);
         }
         let name = path.file_name().unwrap_or_default();
-        let target = target_dir.join(name);
+        let media = if self.cfg.compress { convert::classify_ext(path) } else { None };
+        let target = match media {
+            Some(m) => target_dir.join(convert::target_name(Path::new(name), m)),
+            None => target_dir.join(name),
+        };
 
         if let Err(blocked) = check_directory_path(&target_dir) {
             let reason = format!(
@@ -209,9 +312,12 @@ impl<'a> Engine<'a> {
             }
             self.planned.push((target.clone(), path.to_path_buf()));
             if !dashboard {
-                println!("[DRY-RUN] {} -> {}", path.display(), target.display());
+                let note = if media.is_some() { " (converti)" } else { "" };
+                println!("[DRY-RUN] {} -> {}{note}", path.display(), target.display());
             }
             self.record(Outcome::Moved, idx);
+            let (ext, size) = (self.cur_ext.clone(), self.cur_size);
+            self.stats.add_done(idx, &ext, path, size, None, media.is_some(), false);
             return;
         }
 
@@ -229,12 +335,106 @@ impl<'a> Engine<'a> {
             self.record(Outcome::Error, idx);
             return;
         }
-        match move_no_clobber(path, &target) {
+        if let Some(m) = media {
+            if self.convert_and_commit(path, &target, &target_dir, m, idx).is_some() {
+                return;
+            }
+            // Résultat plus gros : repli sur déplacement normal.
+            let orig = target_dir.join(name);
+            if fs::symlink_metadata(&orig).is_ok() {
+                self.diagnostic(
+                    true,
+                    path,
+                    Some(&orig),
+                    "La cible existe déjà (fichier, dossier ou lien) ; source conservée.",
+                );
+                self.record(Outcome::Conflict, idx);
+                return;
+            }
+            return self.finish_move(path, &orig, idx, true);
+        }
+        self.finish_move(path, &target, idx, false);
+    }
+
+    /// Some(()) = traité (converti ou erreur) ; None = résultat plus gros, à déplacer tel quel.
+    fn convert_and_commit(
+        &mut self,
+        path: &Path,
+        target: &Path,
+        target_dir: &Path,
+        media: Media,
+        idx: Option<usize>,
+    ) -> Option<()> {
+        let tmp_name = format!(
+            ".{}.sortfiles-tmp.{}",
+            path.file_name().unwrap_or_default().to_string_lossy(),
+            target.extension().and_then(|e| e.to_str()).unwrap_or("tmp")
+        );
+        let tmp = target_dir.join(tmp_name);
+        let _ = fs::remove_file(&tmp);
+        if let Err(e) = convert::convert(path, &tmp, media) {
+            let _ = fs::remove_file(&tmp);
+            self.diagnostic(false, path, Some(target), &e);
+            self.record(Outcome::Error, idx);
+            return Some(());
+        }
+        let (src_len, tmp_len) = match (fs::metadata(path), fs::metadata(&tmp)) {
+            (Ok(a), Ok(b)) if b.len() > 0 => (a.len(), b.len()),
+            _ => {
+                let _ = fs::remove_file(&tmp);
+                self.diagnostic(false, path, Some(target), "Conversion : sortie vide ou illisible.");
+                self.record(Outcome::Error, idx);
+                return Some(());
+            }
+        };
+        if tmp_len >= src_len {
+            let _ = fs::remove_file(&tmp);
+            return None;
+        }
+        match move_no_clobber(&tmp, target) {
+            Ok(()) => {
+                if let Err(e) = fs::remove_file(path) {
+                    self.diagnostic(false, path, Some(target), &format!("suppression source : {e}"));
+                    self.record(Outcome::Error, idx);
+                    return Some(());
+                }
+                if !self.cfg.dashboard {
+                    let pct = 100 - tmp_len * 100 / src_len.max(1);
+                    println!("[CONVERTI] {} -> {} (-{pct}%)", path.display(), target.display());
+                }
+                self.record(Outcome::Moved, idx);
+                let ext = self.cur_ext.clone();
+                self.stats.add_done(idx, &ext, path, src_len, Some(tmp_len), true, false);
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&tmp);
+                if e.kind() == io::ErrorKind::AlreadyExists {
+                    self.diagnostic(
+                        true,
+                        path,
+                        Some(target),
+                        "La cible est apparue pendant le traitement ; source conservée.",
+                    );
+                    self.record(Outcome::Conflict, idx);
+                } else {
+                    self.diagnostic(false, path, Some(target), &format!("déplacement : {e}"));
+                    self.record(Outcome::Error, idx);
+                }
+            }
+        }
+        Some(())
+    }
+
+    fn finish_move(&mut self, path: &Path, target: &Path, idx: Option<usize>, kept: bool) {
+        let dashboard = self.cfg.dashboard;
+        match move_no_clobber(path, target) {
             Ok(()) => {
                 if !dashboard {
                     println!("[DEPLACE] {} -> {}", path.display(), target.display());
                 }
                 self.record(Outcome::Moved, idx);
+                let (ext, size) = (self.cur_ext.clone(), self.cur_size);
+                self.stats.add_done(idx, &ext, path, size, Some(size), false, kept);
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 self.diagnostic(
@@ -277,6 +477,7 @@ pub fn run(
     rules: Vec<ResolvedRule>,
     otherwise: Option<PathBuf>,
     root: &Path,
+    report: Option<&Path>,
 ) -> i32 {
     let dashboard = cfg.dashboard;
     let label = if cfg.dry_run {
@@ -296,6 +497,7 @@ pub fn run(
         return 1;
     }
     engine.stats.total = files.len();
+    engine.stats.started = Some(Instant::now());
 
     let mut reporter = ui::make_reporter(dashboard, cfg.dry_run, root, n_dests);
     if dashboard {
@@ -307,6 +509,7 @@ pub fn run(
         engine.stats.processed += 1;
         reporter.update(&engine.stats);
     }
+    engine.stats.elapsed = engine.stats.started.map(|t| t.elapsed()).unwrap_or_default().max(Duration::from_millis(1));
     reporter.finish(&engine.stats);
 
     if !dashboard && !inventory_ok {
@@ -318,10 +521,24 @@ pub fn run(
         "\nBilan : {} {label}, {} non classés, {} conflits, {} erreurs.",
         st.moved, st.unmatched, st.skipped, st.errors
     );
+    if !dashboard {
+        ui::print_text_summary(st);
+    }
     if dashboard {
         print_details(st);
     }
-    if st.errors == 0 && st.skipped == 0 { 0 } else { 1 }
+    let mut code = if st.errors == 0 && st.skipped == 0 { 0 } else { 1 };
+    if let Some(path) = report {
+        let value = crate::report::build(st, cfg, &src, root);
+        match crate::report::write(path, &value) {
+            Ok(()) => println!("Rapport écrit : {}", path.display()),
+            Err(e) => {
+                eprintln!("[ERREUR] Écriture du rapport impossible ({}) : {e}", path.display());
+                code = code.max(1);
+            }
+        }
+    }
+    code
 }
 
 /// Nombre de destinations distinctes (règles partageant un dossier fusionnées).

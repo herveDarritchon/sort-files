@@ -1,6 +1,6 @@
 //! Dashboard ratatui en viewport inline (reste dans le scrollback).
 
-use super::{Reporter, dest_label, percent, plural, thousands};
+use super::{Reporter, Style as TextStyle, dest_detail, dest_label, fmt_duration, gain_txt, human_bytes, percent, plural, print_sections, rate_txt, thousands};
 use crate::engine::Stats;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
@@ -20,7 +20,7 @@ const DIM: Color = Color::Rgb(90, 95, 105);
 
 /// Hauteur fixe du dashboard + 3 lignes par destination.
 fn needed_height(n_dests: usize) -> u16 {
-    (16 + 3 * n_dests) as u16
+    (20 + 4 * n_dests) as u16
 }
 
 fn fg(c: Color) -> Style {
@@ -37,7 +37,7 @@ fn bar(ratio: f64, color: Color, width: u16) -> Paragraph<'static> {
     ]))
 }
 
-fn card(f: &mut Frame, area: Rect, number: usize, color: Color, label: &str) {
+fn card(f: &mut Frame, area: Rect, number: String, color: Color, label: &str) {
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
@@ -45,7 +45,7 @@ fn card(f: &mut Frame, area: Rect, number: usize, color: Color, label: &str) {
         .padding(Padding::horizontal(1));
     let lines = vec![
         Line::from(Span::styled(
-            thousands(number),
+            number,
             fg(color).add_modifier(Modifier::BOLD),
         )),
         Line::from(Span::styled(label.to_string(), fg(GREY))),
@@ -63,10 +63,11 @@ pub fn draw(f: &mut Frame, area: Rect, st: &Stats, dry_run: bool, root: &Path) {
         Constraint::Length(1),
         Constraint::Length(4), // cartes 1
         Constraint::Length(4), // cartes 2
+        Constraint::Length(4), // cartes 3 (volume, durée, gain)
         Constraint::Length(1),
         Constraint::Length(1), // titre
     ];
-    rows.extend(std::iter::repeat_n(Constraint::Length(3), n));
+    rows.extend(std::iter::repeat_n(Constraint::Length(4), n));
     rows.extend([Constraint::Length(1), Constraint::Length(1), Constraint::Min(0)]);
     let r = Layout::vertical(rows).split(area);
 
@@ -100,20 +101,29 @@ pub fn draw(f: &mut Frame, area: Rect, st: &Stats, dry_run: bool, root: &Path) {
     let alert = |n: usize, c: Color| if n > 0 { c } else { GREY };
     let top = Layout::horizontal([Constraint::Ratio(1, 2); 2]).split(r[4]);
     let bottom = Layout::horizontal([Constraint::Ratio(1, 2); 2]).split(r[5]);
-    card(f, top[0], st.moved, GREEN, moved_label);
-    card(f, top[1], st.unmatched, GREY, "Non classés");
-    card(f, bottom[0], st.skipped, alert(st.skipped, YELLOW), "Conflits");
-    card(f, bottom[1], st.errors, alert(st.errors, RED), "Erreurs");
+    card(f, top[0], thousands(st.moved), GREEN, moved_label);
+    card(f, top[1], thousands(st.unmatched), GREY, "Non classés");
+    card(f, bottom[0], thousands(st.skipped), alert(st.skipped, YELLOW), "Conflits");
+    card(f, bottom[1], thousands(st.errors), alert(st.errors, RED), "Erreurs");
+    let n3 = if st.compress { 3 } else { 2 };
+    let third = Layout::horizontal(vec![Constraint::Ratio(1, n3); n3 as usize]).split(r[6]);
+    card(f, third[0], human_bytes(st.bytes_in), GREY, "Volume traité");
+    let dur = format!("{} · {}", fmt_duration(st.elapsed_now()), rate_txt(st));
+    card(f, third[1], dur, GREY, "Durée · débit");
+    if st.compress {
+        let g = if st.dry_run { "—".to_string() } else { gain_txt(st) };
+        card(f, third[2], g, GREEN, "Gain de compression");
+    }
 
     f.render_widget(
         Paragraph::new("BILAN PAR DESTINATION")
             .style(Style::default().add_modifier(Modifier::BOLD)),
-        r[7],
+        r[8],
     );
     let max = st.dests.iter().map(|d| d.moved).max().unwrap_or(0).max(1);
     for (i, d) in st.dests.iter().enumerate() {
-        let cell = r[8 + i];
-        let parts = Layout::vertical([Constraint::Length(1); 3]).split(cell);
+        let cell = r[9 + i];
+        let parts = Layout::vertical([Constraint::Length(1); 4]).split(cell);
         let head = Layout::horizontal([Constraint::Min(10), Constraint::Length(22)]).split(parts[0]);
         f.render_widget(
             Paragraph::new(Line::from(vec![
@@ -142,9 +152,10 @@ pub fn draw(f: &mut Frame, area: Rect, st: &Stats, dry_run: bool, root: &Path) {
             .style(fg(GREY)),
             parts[2],
         );
+        f.render_widget(Paragraph::new(dest_detail(d, st)).style(fg(GREY)), parts[3]);
     }
 
-    let sep = r[8 + n];
+    let sep = r[9 + n];
     f.render_widget(Paragraph::new("─".repeat(sep.width as usize)).style(fg(DIM)), sep);
     let done = st.processed >= st.total;
     let (text, color) = match (done, dry_run, st.errors > 0) {
@@ -153,7 +164,7 @@ pub fn draw(f: &mut Frame, area: Rect, st: &Stats, dry_run: bool, root: &Path) {
         (true, true, false) => ("Simulation terminée. Aucun fichier modifié.", GREEN),
         (true, false, false) => ("Déplacement terminé.", GREEN),
     };
-    f.render_widget(Paragraph::new(text).style(fg(color)), r[9 + n]);
+    f.render_widget(Paragraph::new(text).style(fg(color)), r[10 + n]);
 }
 
 pub struct TuiReporter {
@@ -220,6 +231,7 @@ impl Reporter for TuiReporter {
         let _ = self.term.set_cursor_position((0, area.bottom().saturating_sub(1)));
         let _ = self.term.show_cursor();
         println!();
+        print_sections(st, TextStyle::detect());
     }
 }
 
@@ -237,8 +249,8 @@ mod tests {
             processed: 1248,
             total: 1248,
             dests: vec![
-                Dest { dir: "/r/COF2".into(), moved: 54, skipped: 3, errors: 0 },
-                Dest { dir: "/r/The One Ring/Documents".into(), moved: 32, skipped: 1, errors: 0 },
+                Dest { dir: "/r/COF2".into(), moved: 54, skipped: 3, ..Dest::default() },
+                Dest { dir: "/r/The One Ring/Documents".into(), moved: 32, skipped: 1, ..Dest::default() },
             ],
             ..Stats::default()
         }
@@ -269,6 +281,8 @@ mod tests {
             "32 fichiers",
             "3 conflit(s) · 0 erreur",
             "Simulation terminée. Aucun fichier modifié.",
+            "Volume traité",
+            "Durée · débit",
         ] {
             assert!(text.contains(needle), "manque {needle:?}\n{text}");
         }

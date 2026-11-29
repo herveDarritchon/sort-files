@@ -1,0 +1,515 @@
+# sort-files
+
+Outil en ligne de commande qui **trie des fichiers** : il parcourt un dossier source récursivement et déplace chaque fichier vers le dossier de la **première règle satisfaite**. Une règle est une chaîne de caractères recherchée dans le **nom** du fichier et/ou dans son **contenu texte**.
+
+Fonctions principales :
+
+- règles ordonnées, positives (`--rule`) ou négatives (`--rule-not`), plus un dossier de repli (`--otherwise`) ;
+- simulation complète sans rien modifier (`--dry-run`) ;
+- jamais d'écrasement : un fichier cible existant produit un conflit, la source reste en place ;
+- compression optionnelle (`--compress`) : images → WebP sans perte, audio → OGG ;
+- tableau de bord de progression et rapport détaillé (volumes, durée, types, gains), exportable en JSON ;
+- complétion pour bash, zsh, fish, elvish et PowerShell.
+
+> L'outil est le port en Rust de `docs/tri_fichiers.sh` (script bash d'origine, conservé pour référence).
+
+---
+
+## Sommaire
+
+1. [Installation](#1-installation)
+2. [Démarrage rapide](#2-démarrage-rapide)
+3. [Fonctionnement](#3-fonctionnement)
+4. [Référence des options](#4-référence-des-options)
+5. [Recherche : nom, contenu, casse](#5-recherche--nom-contenu-casse)
+6. [Destinations et arborescence](#6-destinations-et-arborescence)
+7. [Compression (`--compress`)](#7-compression---compress)
+8. [Rapport d'exécution](#8-rapport-dexécution)
+9. [Codes de sortie](#9-codes-de-sortie)
+10. [Exemples](#10-exemples)
+11. [Sécurité et garanties](#11-sécurité-et-garanties)
+12. [Dépannage](#12-dépannage)
+13. [Développement](#13-développement)
+
+---
+
+## 1. Installation
+
+### 1.1 Prérequis
+
+| Élément | Obligatoire | Rôle |
+|---|---|---|
+| Rust **1.88 ou plus récent** (édition 2024) + `cargo` | oui | compilation |
+| `cwebp` (paquet *webp*) | seulement avec `--compress` | conversion des images en WebP |
+| `ffmpeg` compilé avec **libopus** | seulement avec `--compress` | conversion de l'audio en OGG |
+
+Installer Rust (si absent) :
+
+```sh
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+rustup update stable
+```
+
+Installer les outils de compression (optionnel) :
+
+```sh
+# macOS (Homebrew)
+brew install webp ffmpeg
+
+# Debian / Ubuntu
+sudo apt install webp ffmpeg
+
+# Fedora
+sudo dnf install libwebp-tools ffmpeg
+```
+
+Vérifier :
+
+```sh
+cargo --version
+cwebp -version
+ffmpeg -hide_banner -encoders | grep -i opus     # doit afficher libopus
+```
+
+### 1.2 Compiler et installer
+
+Depuis la racine du dépôt :
+
+```sh
+./install.sh
+```
+
+Le script :
+
+1. compile en mode release (`cargo build --release`) ;
+2. crée le lien symbolique `~/.bin/sort-files` vers `target/release/sort-files`.
+
+Le lien pointe vers le binaire de `target/release` : un simple `cargo build --release` ultérieur met la commande à jour, sans relancer le script.
+
+Points à connaître :
+
+- `~/.bin` doit être dans votre `PATH`. Sinon, ajoutez à `~/.zshrc` ou `~/.bashrc` :
+  ```sh
+  export PATH="$HOME/.bin:$PATH"
+  ```
+- Autre dossier d'installation : `BIN_DIR=/usr/local/bin ./install.sh` (droits `sudo` éventuellement nécessaires).
+- Les arguments supplémentaires sont transmis à `cargo build` (ex. `./install.sh --locked`).
+
+### 1.3 Installation manuelle
+
+```sh
+cargo build --release
+./target/release/sort-files --help
+
+# ou, au choix :
+cargo install --path .          # installe dans ~/.cargo/bin
+```
+
+### 1.4 Complétion du shell
+
+```sh
+# zsh
+sort-files --completions zsh > ~/.zfunc/_sort-files      # puis : fpath+=~/.zfunc ; autoload -U compinit && compinit
+
+# bash
+sort-files --completions bash > ~/.local/share/bash-completion/completions/sort-files
+
+# fish
+sort-files --completions fish > ~/.config/fish/completions/sort-files.fish
+```
+
+Shells pris en charge : `bash`, `elvish`, `fish`, `powershell`, `zsh`.
+
+### 1.5 Désinstallation
+
+```sh
+rm ~/.bin/sort-files        # ou le dossier choisi via BIN_DIR
+cargo clean                 # facultatif : supprime target/
+```
+
+---
+
+## 2. Démarrage rapide
+
+```sh
+# 1. Simuler (rien n'est modifié) : classer ~/Downloads selon deux mots-clés
+sort-files -n -i -p --source ~/Downloads \
+    --rule 'facture' ~/Documents/Factures \
+    --rule 'contrat' ~/Documents/Contrats \
+    --otherwise ~/Documents/A_trier
+
+# 2. Si le plan convient, retirer -n pour exécuter réellement
+sort-files -i -p --source ~/Downloads \
+    --rule 'facture' ~/Documents/Factures \
+    --rule 'contrat' ~/Documents/Contrats \
+    --otherwise ~/Documents/A_trier
+```
+
+**Toujours commencer par `--dry-run` (`-n`).**
+
+---
+
+## 3. Fonctionnement
+
+Forme générale :
+
+```
+sort-files --source SOURCE [options] --rule CHAINE DOSSIER [--rule CHAINE DOSSIER ...]
+```
+
+Pour chaque fichier ordinaire de `SOURCE` (sous-dossiers inclus) :
+
+1. les règles sont évaluées **dans l'ordre de la ligne de commande**, `--rule` et `--rule-not` mélangés ;
+2. la **première règle satisfaite** désigne le dossier de destination ;
+3. si aucune règle ne convient : le fichier va dans `--otherwise` s'il est fourni, sinon il **reste en place** (« non classé ») ;
+4. le fichier est déplacé (ou converti puis déplacé avec `--compress`), sans jamais écraser une cible existante.
+
+Types de règles :
+
+| Option | Satisfaite quand… |
+|---|---|
+| `-r, --rule CHAINE DOSSIER` | `CHAINE` est présente dans le nom **ou** dans le contenu texte |
+| `--rule-not CHAINE DOSSIER` | `CHAINE` est absente du nom **et** du contenu texte |
+
+Au moins une règle **ou** `--otherwise` est obligatoire.
+
+Ce qui est ignoré : les liens symboliques de la source (non suivis) et tout ce qui n'est pas un fichier ordinaire.
+
+---
+
+## 4. Référence des options
+
+| Option | Argument | Description |
+|---|---|---|
+| `-s, --source` | `SOURCE` | **Obligatoire.** Dossier à analyser. Ne peut pas être `/`. |
+| `-d, --destination` | `RACINE` | Racine des destinations **relatives**. Défaut : dossier courant. |
+| `-n, --dry-run` | | Simule : aucun fichier ni dossier créé, déplacé ou converti. |
+| `-r, --rule` | `CHAINE DOSSIER` | Règle positive. Répétable. |
+| `--rule-not` | `CHAINE DOSSIER` | Règle négative. Répétable. |
+| `--otherwise` | `DOSSIER` | Destination des fichiers sans règle satisfaite. |
+| `-i, --ignore-case` | | Ignore la casse pour toutes les recherches. |
+| `-q, --hide-unmatched` | | Masque les lignes `[NON CLASSE]`. |
+| `-p, --dashboard` | | Progression et bilan par destination, sans log par fichier. |
+| `--name-only` | | Cherche uniquement dans le nom. Incompatible avec `--content-only`. |
+| `--content-only` | | Cherche uniquement dans le contenu texte. |
+| `--flat` | | Ne conserve pas les sous-dossiers de `SOURCE`. |
+| `-c, --compress` | | Convertit images en WebP et audio en OGG. Voir [§7](#7-compression---compress). |
+| `--report` | `FICHIER` | Écrit le rapport d'exécution en JSON. Voir [§8](#8-rapport-dexécution). |
+| `--completions` | `SHELL` | Affiche le script de complétion et quitte. |
+| `-h, --help` | | Aide. |
+
+Contraintes sur les chaînes : `CHAINE` et `DOSSIER` ne doivent être ni vides ni multilignes. Les chaînes sont **littérales** (pas d'expressions régulières, pas de jokers).
+
+Ancienne syntaxe, toujours acceptée :
+
+```sh
+sort-files [options] SOURCE DESTINATION     # équivaut à --source SOURCE --destination DESTINATION
+```
+
+---
+
+## 5. Recherche : nom, contenu, casse
+
+- **Par défaut** : la chaîne est cherchée dans le nom du fichier, puis dans son contenu.
+- `--name-only` : nom seulement. Aucune lecture de contenu (rapide).
+- `--content-only` : contenu seulement.
+- `-i` : insensible à la casse (nom et contenu).
+
+Le **nom** s'entend comme le nom du fichier seul (pas le chemin des dossiers parents).
+
+Le **contenu** est lu seulement si le fichier est **texte** : un fichier contenant un octet nul (`\0`) dans ses 8 premiers Ko est considéré **binaire** et jamais fouillé. Conséquences :
+
+- PDF, DOCX, images, audio, archives : seul le **nom** compte ;
+- la recherche est faite sur les **octets** du fichier (littéral), par blocs de 64 Ko, y compris pour une chaîne à cheval sur deux blocs ;
+- une erreur de lecture avant classement n'entraîne **jamais** de déplacement : le fichier est signalé en erreur et reste en place.
+
+---
+
+## 6. Destinations et arborescence
+
+- `DOSSIER` peut être **absolu** ou **relatif**.
+- Un `DOSSIER` relatif est résolu depuis `--destination` si fourni, sinon depuis le dossier courant.
+- Un `DOSSIER` absolu ignore `--destination`.
+- Les dossiers manquants sont créés **uniquement lors d'un déplacement réel** (jamais en simulation).
+- Par défaut, l'arborescence d'origine est reproduite sous le dossier de destination :
+
+  ```
+  SOURCE/2023/janvier/facture.pdf   -->   DOSSIER/2023/janvier/facture.pdf
+  ```
+
+- Avec `--flat`, tous les fichiers sont posés directement dans `DOSSIER` :
+
+  ```
+  SOURCE/2023/janvier/facture.pdf   -->   DOSSIER/facture.pdf
+  ```
+
+  Attention : avec `--flat`, deux fichiers de même nom provenant de sous-dossiers différents entrent en **conflit** (le second reste en place).
+
+- `SOURCE` et les dossiers de destination ne doivent **pas être imbriqués** (ni l'un dans l'autre, ni identiques). Toutes les destinations sont validées **avant** le premier déplacement ; en cas de problème, rien n'est déplacé.
+- Un dossier de destination bloqué par un fichier ou un lien symbolique est refusé.
+
+---
+
+## 7. Compression (`--compress`)
+
+Au lieu de simplement déplacer, l'outil **change le format** des images et de l'audio pour gagner de la place.
+
+| Type | Extensions source | Format final | Méthode |
+|---|---|---|---|
+| Image | `png`, `jpg`, `jpeg`, `tif`, `tiff` | `.webp` | WebP **sans perte** (`cwebp -lossless`) |
+| Audio | `mp3`, `wav`, `flac`, `m4a`, `aac`, `aif`, `aiff`, `wma` | `.ogg` | Opus 192 kbit/s dans un conteneur Ogg (`ffmpeg`, libopus) |
+| Autres | texte, PDF, DOCX, etc. | inchangé | déplacement simple |
+
+Les extensions sont reconnues sans tenir compte de la casse. Ne sont **pas** converties : `gif` (animations), `webp`, `ogg`, `opus`, `bmp`.
+
+Règles de fonctionnement :
+
+1. La conversion écrit d'abord dans un **fichier temporaire** (`.nom.sortfiles-tmp.ext`) du dossier cible.
+2. Si le résultat est **plus petit** que l'original : il devient la cible, puis l'**original est supprimé**.
+3. Si le résultat est **plus gros ou égal** (ex. JPG converti en WebP sans perte) : le temporaire est jeté et l'original est **déplacé tel quel**. Il est compté comme « conservé tel quel ».
+4. Si la conversion échoue (fichier corrompu, outil en erreur) : la source reste intacte, l'erreur est détaillée dans le rapport.
+5. Les contrôles de conflit portent sur le **nom converti** (`photo.png` → `photo.webp`).
+
+À savoir :
+
+- L'image WebP est **sans perte** visuelle ; l'audio est **avec perte** (tout OGG l'est) mais à un débit élevé. La conversion d'un MP3 ou d'un AAC (déjà avec perte) vers Opus est un **transcodage avec perte vers avec perte**.
+- Si l'audio doit rester strictement sans perte, ne pas utiliser `--compress` sur ces fichiers.
+- Un `.ogg` Opus est lu par les lecteurs récents ; de très vieux lecteurs peuvent ne pas le décoder.
+- Hors simulation, `cwebp` et `ffmpeg` doivent être présents dans le `PATH`, sinon l'outil s'arrête avant tout traitement (code 2). En simulation, ils ne sont pas requis.
+- La conversion est séquentielle.
+- Le classement (règles) se fait sur le fichier **d'origine**, avant conversion.
+- En simulation, les lignes sont suffixées `(converti)` et le gain n'est pas calculable (affiché `—`).
+
+---
+
+## 8. Rapport d'exécution
+
+### 8.1 Mode ligne à ligne (par défaut)
+
+Un message par fichier :
+
+| Préfixe | Signification |
+|---|---|
+| `[DEPLACE] src -> cible` | fichier déplacé |
+| `[CONVERTI] src -> cible (-X%)` | converti puis déplacé, avec le gain |
+| `[DRY-RUN] src -> cible` | déplacement prévu en simulation (`(converti)` si conversion) |
+| `[NON CLASSE] chemin` | aucune règle satisfaite (masquable avec `-q`) |
+| `[CONFLIT]` / `[ERREUR]` | détails sur la sortie d'erreur : source, cible, cause |
+
+Suivi d'un bilan :
+
+```
+Bilan : 9 fichiers déplacés, 0 non classés, 0 conflits, 0 erreurs.
+Durée : 0,2 s (42,4 fich./s) · Volume : 308,5 Ko
+Compression : 3 convertis, 2 conservés tels quels, gain −70 % · 184,4 Ko
+
+PAR TYPE
+png               2      4,9 Ko
+...
+```
+
+### 8.2 Tableau de bord (`-p, --dashboard`)
+
+Remplace les logs individuels par :
+
+- une barre de progression et le nombre de fichiers analysés ;
+- des cartes : fichiers déplacés (ou prévus), non classés, conflits, erreurs, **volume traité**, **durée et débit**, et **gain de compression** avec `--compress` ;
+- un **bilan par destination** : nombre de fichiers, conflits, erreurs, volume (et convertis / conservés avec `--compress`) ;
+- les sections **PAR TYPE** (top 5 des extensions : nombre et volume), **NON CLASSÉS PAR TYPE**, **MEILLEURS GAINS** (top 5 de la compression) ;
+- en fin d'exécution, les **détails des conflits et des erreurs** (source, cible, cause).
+
+Rendu :
+
+- dans un vrai terminal : tableau de bord ratatui animé ;
+- terminal trop petit, `NO_COLOR` défini, `TERM=dumb` ou sortie redirigée (`| cat`, fichier) : repli en **texte** avec progression par paliers de 10 %.
+
+Le mode dashboard compte d'abord les fichiers (liste en mémoire). Si l'inventaire est incomplet, il s'arrête sans rien déplacer.
+
+### 8.3 Export JSON (`--report FICHIER`)
+
+```sh
+sort-files -s ~/Downloads --otherwise ~/Tri -c -p --report ~/rapports/tri-2026-11-29.json
+```
+
+Contenu :
+
+```jsonc
+{
+  "version": 1,
+  "mode": "reel",                  // ou "simulation"
+  "source": "/Users/moi/Downloads",
+  "compression": true,
+  "duree_s": 12.4,
+  "debit_fichiers_par_s": 84.2,
+  "totaux": { "analyses": 1044, "deplaces": 980, "non_classes": 60, "conflits": 2, "erreurs": 2,
+              "octets_source": 0, "octets_finaux": 0, "convertis": 0,
+              "conserves_tels_quels": 0, "octets_economises": 0 },
+  "destinations": [ { "dossier": "Factures", "deplaces": 54, "octets_source": 0, "octets_finaux": 0, "...": "..." } ],
+  "par_type": [ { "extension": "pdf", "fichiers": 120, "octets": 0 } ],
+  "non_classes_par_type": [ { "extension": "xyz", "fichiers": 3 } ],
+  "meilleurs_gains": [ { "fichier": "/chemin/s.wav", "avant": 264678, "apres": 79601 } ],
+  "conflits": [ { "source": "...", "cible": "...", "cause": "..." } ],
+  "erreurs":  [ { "source": "...", "cible": null, "cause": "..." } ]
+}
+```
+
+Règles de l'option :
+
+- le fichier ne doit **pas exister** (jamais d'écrasement) ;
+- son dossier parent doit exister ;
+- il ne doit **pas se trouver dans `SOURCE`** ;
+- ces trois points sont vérifiés **avant** tout traitement ;
+- le rapport est aussi produit en simulation.
+
+Lecture rapide avec `jq` :
+
+```sh
+jq '.totaux' rapport.json
+jq '.erreurs[] | {source, cause}' rapport.json
+```
+
+---
+
+## 9. Codes de sortie
+
+| Code | Signification |
+|---|---|
+| `0` | tout s'est bien passé (les non classés ne sont **pas** une erreur) |
+| `1` | au moins un **conflit** ou une **erreur** ; ou parcours / écriture du rapport incomplet |
+| `2` | arguments invalides, source ou destination invalide, outil de compression manquant, chemin de rapport refusé |
+
+Exemple d'usage dans un script :
+
+```sh
+sort-files -s ~/Downloads --otherwise ~/Tri -q || echo "Des fichiers n'ont pas pu être traités"
+```
+
+---
+
+## 10. Exemples
+
+**Classer par mot-clé, sans tenir compte de la casse, avec tableau de bord :**
+
+```sh
+sort-files -i -q -p --source ~/Downloads \
+    --rule 'cof2' ~/Documents/JdR/COF2 \
+    --rule 'tor2' ~/Documents/JdR/'The One Ring'/Documents
+```
+
+**À plat, destinations relatives à une racine, avec dossier de repli :**
+
+```sh
+sort-files -s ~/Downloads -d ~/Archives --flat \
+    -r 'facture' 'Admin/Factures' --otherwise 'A_trier'
+```
+
+**Chercher seulement dans les noms (rapide, pas de lecture du contenu) :**
+
+```sh
+sort-files -s ~/Vrac --name-only -i -r 'vacances' ~/Photos/Vacances
+```
+
+**Chercher seulement dans le contenu de fichiers texte :**
+
+```sh
+sort-files -s ~/Notes --content-only -r 'TODO' ~/Notes/A_faire
+```
+
+**Règle négative : tout ce qui ne mentionne pas « brouillon » va dans « Final » :**
+
+```sh
+sort-files -s ~/Textes -i --rule-not 'brouillon' ~/Textes/Final
+```
+
+**Mélange ordonné (la première règle satisfaite gagne) :**
+
+```sh
+sort-files -s ~/Textes \
+    --rule 'urgent' ~/Textes/Urgent \
+    --rule-not 'archive' ~/Textes/Courant \
+    --otherwise ~/Textes/Archives
+```
+
+**Trier et compresser les médias, avec rapport JSON :**
+
+```sh
+sort-files -s ~/Camera -d ~/Médiathèque -c -p \
+    --report ~/rapports/media.json \
+    --rule '.png' Images --rule '.wav' Sons --otherwise Divers
+```
+
+**Vérifier un plan sans rien toucher, puis exporter ses résultats :**
+
+```sh
+sort-files -n -p -s ~/Downloads --otherwise ~/Tri --report /tmp/plan.json
+```
+
+**Ancienne syntaxe positionnelle :**
+
+```sh
+sort-files --otherwise Divers ~/Source ~/Destination
+```
+
+---
+
+## 11. Sécurité et garanties
+
+- **Pas d'écrasement.** La cible est réservée par création exclusive (`create_new`) avant le déplacement. Si elle existe déjà, ou apparaît entre-temps, c'est un **conflit** et la source reste en place.
+- **Pas de suppression sans cible valide.** Avec `--compress`, l'original n'est supprimé qu'après écriture complète du fichier converti, non vide et plus petit.
+- **Lecture en échec = pas de déplacement.**
+- **Liens symboliques.** Ceux de la source ne sont pas suivis ; un dossier cible qui est (ou traverse) un lien symbolique ou un fichier est refusé.
+- **Validation préalable.** Toutes les destinations sont contrôlées avant le premier déplacement.
+- **Entre volumes.** Si `rename` échoue car la destination est sur un autre disque, l'outil copie puis supprime la source.
+- **Simulation fidèle.** `--dry-run` signale aussi les conflits entre deux fichiers visant la même cible.
+
+Recommandation : lancer `-n` d'abord et garder une sauvegarde pour les opérations importantes, surtout avec `--compress` (l'original est supprimé).
+
+---
+
+## 12. Dépannage
+
+| Message / symptôme | Cause et solution |
+|---|---|
+| `Indiquer --source SOURCE (voir --help).` | `--source` manquant. |
+| `Indiquer au moins une règle ou --otherwise.` | ajouter `--rule …` ou `--otherwise …`. |
+| `SOURCE inaccessible.` | le dossier n'existe pas ou n'est pas lisible. |
+| `Destination invalide ou imbriquée avec SOURCE` | une destination est dans `SOURCE` (ou l'inverse). Choisir un dossier séparé. |
+| `--compress nécessite cwebp …` / `… ffmpeg …` | installer l'outil ([§1.1](#11-prérequis)). |
+| `Unknown encoder 'libopus'` dans une erreur | `ffmpeg` sans libopus : utiliser une build qui l'inclut (Homebrew et la plupart des distributions l'incluent). |
+| `La cible existe déjà … source conservée.` | conflit : renommer l'un des fichiers, ou ne pas utiliser `--flat`. |
+| `Le fichier de rapport existe déjà` | choisir un nouveau nom pour `--report` ou supprimer l'ancien. |
+| `Le fichier de rapport ne doit pas être dans SOURCE.` | écrire le rapport hors de `SOURCE`. |
+| `Dossier cible bloqué (fichier ou lien symbolique)` | un chemin de destination traverse un fichier ou un lien. Corriger le chemin. |
+| Le tableau de bord s'affiche en texte | terminal trop petit, `NO_COLOR`, `TERM=dumb` ou sortie redirigée. Normal. |
+| Un fichier texte n'est pas trouvé par son contenu | il contient un octet nul dans ses 8 premiers Ko (considéré binaire) ; ou l'encodage diffère (UTF-16 par exemple) puisque la recherche est sur les octets. |
+| `Erreurs de lecture avant classement` | permissions insuffisantes sur un fichier ; il reste en place. |
+
+---
+
+## 13. Développement
+
+Structure :
+
+```
+src/
+  main.rs      point d'entrée, validation des chemins et destinations
+  cli.rs       arguments (clap), configuration, aide
+  engine.rs    classement, déplacement, statistiques
+  matcher.rs   recherche littérale (nom puis contenu)
+  convert.rs   conversion images / audio (cwebp, ffmpeg)
+  report.rs    export JSON
+  paths.rs     validation des dossiers
+  scan.rs      inventaire des fichiers
+  ui/          rendu : dashboard ratatui et repli texte
+docs/tri_fichiers.sh   script bash d'origine
+install.sh             compilation + lien dans ~/.bin
+```
+
+Commandes utiles :
+
+```sh
+cargo build                 # compilation debug
+cargo test                  # tests unitaires
+cargo build --release       # binaire optimisé
+./target/debug/sort-files -n -s <dossier> --otherwise <dest>   # essai sans risque
+```
