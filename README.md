@@ -236,6 +236,7 @@ sort-files -s ~/Downloads -r facture Factures --flat --on-conflict rename
 | `--quiet` | | N'affiche que le bilan et les erreurs/conflits. Incompatible avec `-v`. Distinct de `-q`. |
 | `--format` | `text`\|`json` | Format des lignes d'action (défaut `text`). `json` : une ligne JSON par action. Incompatible avec `-p`. |
 | `--on-conflict` | `skip` \| `rename` | Si la cible existe : `skip` (défaut) conserve la source et signale un conflit ; `rename` ajoute le premier suffixe libre `-1`, `-2`… Voir [§3](#conflits). |
+| `--journal` | `FICHIER` | Chemin du journal d'exécution (fichier inexistant, hors `SOURCE`). Défaut : dossier d'état. Jamais écrit en simulation. Voir [§8.5](#85-journal-dexécution). |
 | `--exclude` | `REGEXP` | Exclut du tri les fichiers/dossiers dont le chemin relatif à `SOURCE` correspond. Répétable. Voir [§3](#exclusions). |
 | `-p, --dashboard` | | Progression et bilan par destination, sans log par fichier. |
 | `--name-only` | | Cherche uniquement dans le nom. Incompatible avec `--content-only`. |
@@ -488,13 +489,43 @@ sort-files -s ~/Downloads -r facture Factures --format json | jq -r 'select(.act
 
 ---
 
+### 8.5 Journal d'exécution
+
+Chaque exécution **réelle** écrit un journal durable des opérations réussies. Il n'est **jamais** créé avec `-n`.
+
+**Emplacement.** Par défaut : `$XDG_STATE_HOME/sort-files/journals/`, sinon `$HOME/.local/state/sort-files/journals/` (dossier créé à la demande), fichier `sortfiles-AAAAMMJJ-HHMMSS-<pid>.jsonl` (heure UTC). `--journal FICHIER` choisit un autre chemin : le fichier ne doit pas exister, son dossier parent doit exister, il ne doit pas être dans `SOURCE` (code `2` sinon, avant tout traitement). Le fichier est créé en mode `0600` (il contient des chemins complets).
+
+**Format JSONL** : un objet JSON par ligne.
+
+```jsonc
+{"type":"debut","version":1,"horodatage":"2026-11-29T10:00:00Z","outil_version":"0.1.0",
+ "source":"/Users/moi/Downloads","destination":"/Users/moi","compression":false,"on_conflict":"skip"}
+{"type":"operation","operation":"deplace","resultat":"ok",   // ou "converti"
+ "source":"/Users/moi/Downloads/a.pdf","cible":"/Users/moi/Factures/a.pdf",  // chemins absolus, cible réellement écrite
+ "taille_source":1204,"taille_cible":1204,
+ "empreinte_source":"<sha256>","empreinte_cible":"<sha256>",
+ "renomme":false,        // true si --on-conflict rename a suffixé la cible
+ "reversible":true}      // false pour une conversion
+{"type":"fin","horodatage":"2026-11-29T10:00:03Z",
+ "totaux":{"deplaces":1,"renommes":0,"convertis":0,"conflits":0,"erreurs":0,"non_classes":3}}
+```
+
+- Seules les opérations **réussies** sont journalisées ; conflits et erreurs sont comptés dans la ligne `fin`.
+- **Inversion.** Un déplacement s'inverse en déplaçant `cible` vers `source` (après contrôle de `empreinte_cible`). Une **conversion** (`--compress`) supprime l'original : `reversible` vaut `false`, le journal garde les empreintes mais l'original n'est pas restituable.
+- **Robustesse à l'interruption.** Chaque ligne est écrite et synchronisée sur disque juste après l'opération. Après un arrêt brutal, le journal contient toutes les opérations déjà faites mais pas de ligne `fin` ; une dernière ligne tronquée est possible (coupure en plein écriture) et doit être ignorée par le lecteur.
+- Empreintes SHA-256 : chaque fichier journalisé est relu une fois (coût I/O proportionnel au volume).
+- Si l'écriture du journal échoue (disque plein…), l'erreur est signalée, le tri continue et le code de sortie est `1`.
+- À la fin, `Journal écrit : <chemin>` est affiché (sur stderr avec `--format json`).
+
+---
+
 ## 9. Codes de sortie
 
 | Code | Signification |
 |---|---|
 | `0` | tout s'est bien passé (les non classés et les fichiers renommés par `--on-conflict rename` ne sont **pas** une erreur) |
 | `1` | au moins un **conflit** ou une **erreur** ; ou parcours / écriture du rapport incomplet |
-| `2` | arguments invalides, source ou destination invalide, outil de compression manquant, chemin de rapport refusé |
+| `2` | arguments invalides, source ou destination invalide, outil de compression manquant, chemin de rapport ou de journal refusé |
 
 Exemple d'usage dans un script :
 
@@ -573,6 +604,7 @@ sort-files --otherwise Divers ~/Source ~/Destination
 ## 11. Sécurité et garanties
 
 - **Pas d'écrasement.** La cible est réservée par création exclusive (`create_new`) avant le déplacement. Si elle existe déjà, ou apparaît entre-temps, c'est un **conflit** et la source reste en place ; avec `--on-conflict rename`, le fichier prend à la place un suffixe libre, sans jamais remplacer l'existant.
+- **Journal jamais écrasé, écrit opération par opération.** Voir [§8.5](#85-journal-dexécution).
 - **Pas de suppression sans cible valide.** Avec `--compress`, l'original n'est supprimé qu'après écriture complète du fichier converti, non vide et plus petit.
 - **Lecture en échec = pas de déplacement.**
 - **Suppression de dossiers.** Seuls les dossiers vidés par le tri sont supprimés, avec `remove_dir` (refuse tout dossier non vide) ; jamais `SOURCE`, jamais de contenu.
