@@ -3,7 +3,18 @@
 use crate::cli::{Kind, RawOptions, Rule, text};
 use serde_json::{Map, Value};
 
-const KEYS: [&str; 5] = ["source", "destination", "rules", "otherwise", "dry_run"];
+const KEYS: [&str; 10] = [
+    "source",
+    "destination",
+    "rules",
+    "otherwise",
+    "dry_run",
+    "ignore_case",
+    "name_only",
+    "content_only",
+    "flat",
+    "exclude",
+];
 const RULE_KEYS: [&str; 3] = ["pattern", "folder", "type"];
 
 pub fn load(path: &str) -> Result<RawOptions, String> {
@@ -29,10 +40,23 @@ fn parse(content: &str) -> Result<RawOptions, String> {
         otherwise: opt_text(&obj, "otherwise")?,
         ..RawOptions::default()
     };
-    if let Some(v) = obj.get("dry_run") {
-        raw.dry_run = v
-            .as_bool()
-            .ok_or("« dry_run » doit être un booléen (true ou false).")?;
+    raw.dry_run = bool_field(&obj, "dry_run")?;
+    raw.ignore_case = bool_field(&obj, "ignore_case")?;
+    raw.name_only = bool_field(&obj, "name_only")?;
+    raw.content_only = bool_field(&obj, "content_only")?;
+    raw.flat = bool_field(&obj, "flat")?;
+    if let Some(v) = obj.get("exclude") {
+        let items = v
+            .as_array()
+            .ok_or("« exclude » doit être un tableau de motifs (chaînes).")?;
+        for (i, item) in items.iter().enumerate() {
+            let n = i + 1;
+            let s = item
+                .as_str()
+                .ok_or_else(|| format!("« exclude[{n}] » doit être une chaîne de caractères."))?;
+            raw.exclude
+                .push(text(s).map_err(|e| format!("« exclude[{n}] » : {e}"))?);
+        }
     }
     if let Some(v) = obj.get("rules") {
         let items = v
@@ -52,6 +76,15 @@ fn check_keys(obj: &Map<String, Value>, allowed: &[&str], ctx: &str) -> Result<(
             allowed.join(", ")
         )),
         None => Ok(()),
+    }
+}
+
+fn bool_field(obj: &Map<String, Value>, key: &str) -> Result<bool, String> {
+    match obj.get(key) {
+        None => Ok(false),
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| format!("« {key} » doit être un booléen (true ou false).")),
     }
 }
 
@@ -129,10 +162,38 @@ mod tests {
     }
 
     #[test]
+    fn matching_options() {
+        let r = parse(r#"{"source":"s"}"#).unwrap();
+        assert!(!r.ignore_case && !r.name_only && !r.content_only && !r.flat);
+        assert!(r.exclude.is_empty());
+        let r = parse(
+            r#"{"ignore_case":true,"name_only":true,"flat":true,"exclude":["^a$","\\.tmp$"]}"#,
+        )
+        .unwrap();
+        assert!(r.ignore_case && r.name_only && r.flat && !r.content_only);
+        assert_eq!(r.exclude, ["^a$", r"\.tmp$"]);
+        assert!(parse(r#"{"content_only":true}"#).unwrap().content_only);
+    }
+
+    #[test]
+    fn matching_options_errors() {
+        for key in ["ignore_case", "name_only", "content_only", "flat"] {
+            assert!(
+                err(&format!(r#"{{"{key}":"oui"}}"#))
+                    .contains(&format!("« {key} » doit être un booléen"))
+            );
+        }
+        assert!(err(r#"{"exclude":"a"}"#).contains("« exclude » doit être un tableau"));
+        assert!(err(r#"{"exclude":[1]}"#).contains("« exclude[1] » doit être une chaîne"));
+        assert!(err(r#"{"exclude":["a",""]}"#).contains("« exclude[2] » : "));
+        assert!(err(r#"{"exclude":["a\nb"]}"#).contains("multilignes"));
+    }
+
+    #[test]
     fn errors() {
         assert!(err("{").starts_with("JSON invalide :"));
         assert_eq!(err("[]"), "l'objet JSON racine est attendu.");
-        assert!(err(r#"{"flat":true}"#).starts_with("clé inconnue « flat »"));
+        assert!(err(r#"{"compress":true}"#).starts_with("clé inconnue « compress »"));
         assert!(
             err(r#"{"rules":[{"pattern":"a","folder":"A","x":1}]}"#)
                 .starts_with("clé inconnue « rules[1].x »")
