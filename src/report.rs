@@ -13,6 +13,12 @@ fn diags(v: &[crate::engine::Diag]) -> Vec<Value> {
         .collect()
 }
 
+fn diags_renamed(v: &[crate::engine::Diag]) -> Vec<Value> {
+    v.iter()
+        .map(|d| json!({ "source": d.source, "cible": d.target }))
+        .collect()
+}
+
 pub fn build(st: &Stats, cfg: &Config, src: &Path, root: &Path) -> Value {
     let secs = st.elapsed_now().as_secs_f64();
     let dests: Vec<Value> = st
@@ -50,7 +56,7 @@ pub fn build(st: &Stats, cfg: &Config, src: &Path, root: &Path) -> Value {
         "duree_s": secs,
         "debit_fichiers_par_s": if secs > 0.0 { st.processed as f64 / secs } else { 0.0 },
         "totaux": {
-            "analyses": st.processed, "deplaces": st.moved, "non_classes": st.unmatched, "exclus": st.excluded,
+            "analyses": st.processed, "deplaces": st.moved, "non_classes": st.unmatched, "exclus": st.excluded, "renommes": st.renamed,
             "conflits": st.skipped, "erreurs": st.errors,
             "octets_source": st.bytes_in, "octets_finaux": st.bytes_out,
             "convertis": st.converted, "conserves_tels_quels": st.kept_original,
@@ -63,6 +69,7 @@ pub fn build(st: &Stats, cfg: &Config, src: &Path, root: &Path) -> Value {
         "meilleurs_gains": top,
         "conflits": diags(&st.conflict_details),
         "erreurs": diags(&st.error_details),
+        "renommes": diags_renamed(&st.renamed_details),
     })
 }
 
