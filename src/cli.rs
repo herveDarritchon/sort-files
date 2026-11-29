@@ -132,6 +132,9 @@ struct Cli {
     /// Exclure du tri les chemins (relatifs à SOURCE) correspondant à REGEXP ; répétable
     #[arg(long, value_name = "REGEXP", action = ArgAction::Append, value_parser = text)]
     exclude: Vec<String>,
+    /// Chemin du journal d'exécution JSONL (fichier inexistant ; défaut : dossier d'état)
+    #[arg(long, value_name = "FICHIER", value_parser = text)]
+    journal: Option<String>,
     /// Si la cible existe : skip (source conservée, défaut) ou rename (suffixe -1, -2…)
     #[arg(long, value_enum, default_value_t = OnConflict::Skip)]
     on_conflict: OnConflict,
@@ -194,6 +197,7 @@ pub struct Config {
     pub format: Format,
     pub exclude: Vec<String>,
     pub on_conflict: OnConflict,
+    pub journal: Option<String>,
 }
 
 pub enum Parsed {
@@ -291,6 +295,7 @@ pub fn parse_from(args: &[String]) -> Result<Parsed, clap::Error> {
         format: cli.format,
         exclude: cli.exclude,
         on_conflict: cli.on_conflict,
+        journal: cli.journal,
     })))
 }
 
@@ -413,6 +418,14 @@ mod tests {
         let c = cfg(&[&base[..], &["--on-conflict", "skip"]].concat());
         assert_eq!(c.on_conflict, OnConflict::Skip);
         assert!(p(&[&base[..], &["--on-conflict", "overwrite"]].concat()).is_err());
+    }
+
+    #[test]
+    fn journal_option() {
+        let base = ["-s", "s", "--otherwise", "o"];
+        assert_eq!(cfg(&base).journal, None);
+        let c = cfg(&[&base[..], &["--journal", "j.jsonl"]].concat());
+        assert_eq!(c.journal.as_deref(), Some("j.jsonl"));
     }
 
     #[test]

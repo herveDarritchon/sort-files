@@ -2,6 +2,7 @@
 
 use crate::cli::{Config, Format, Kind, OnConflict};
 use crate::convert::{self, Media};
+use crate::journal::{self, Journal, Operation};
 use crate::matcher::FileMatch;
 use crate::output::{Action, Applied, Event, Output};
 use crate::paths::check_directory_path;
@@ -186,6 +187,9 @@ pub struct Engine<'a> {
     out: Output,
     /// Règle ayant classé le fichier en cours de traitement.
     cur_rule: Option<Applied>,
+    /// Journal d'exécution (`None` en simulation).
+    journal: Option<Journal>,
+    journal_failed: bool,
 }
 
 impl<'a> Engine<'a> {
@@ -218,6 +222,53 @@ impl<'a> Engine<'a> {
             emptied: BTreeSet::new(),
             out: Output::from_config(cfg),
             cur_rule: None,
+            journal: None,
+            journal_failed: false,
+        }
+    }
+
+    /// Journalise une opération réussie ; un échec d'écriture est signalé une fois
+    /// (code de sortie 1) sans défaire ce qui a été fait.
+    fn journal_op(
+        &mut self,
+        converted: bool,
+        path: &Path,
+        target: &Path,
+        renamed: bool,
+        src_hash: Option<(String, u64)>,
+    ) {
+        if self.journal.is_none() {
+            return;
+        }
+        let size_target = fs::metadata(target).map(|m| m.len()).unwrap_or(0);
+        let hash_target = journal::hash_file(target);
+        let (hash_source, size_source) = match src_hash {
+            Some(x) => x,
+            None => (
+                hash_target.as_ref().cloned().unwrap_or_default(),
+                size_target,
+            ),
+        };
+        let res = match hash_target {
+            Ok(hash_target) => self.journal.as_mut().map(|j| {
+                j.record(&Operation {
+                    converted,
+                    source: path,
+                    target,
+                    size_source,
+                    size_target,
+                    hash_source,
+                    hash_target,
+                    renamed,
+                })
+            }),
+            Err(e) => Some(Err(e)),
+        };
+        if let Some(Err(e)) = res
+            && !self.journal_failed
+        {
+            self.journal_failed = true;
+            eprintln!("[ERREUR] Écriture du journal impossible : {e}");
         }
     }
 
@@ -505,6 +556,17 @@ impl<'a> Engine<'a> {
         match self.move_resolving(&tmp, target, base_name) {
             Ok(target) => {
                 let target = target.as_path();
+                let src_hash = self
+                    .journal
+                    .is_some()
+                    .then(|| journal::hash_file(path).ok().map(|h| (h, src_len)))
+                    .flatten();
+                if self.journal.is_some() && src_hash.is_none() && !self.journal_failed {
+                    self.journal_failed = true;
+                    eprintln!(
+                        "[ERREUR] Écriture du journal impossible : empreinte de la source illisible"
+                    );
+                }
                 if let Err(e) = fs::remove_file(path) {
                     self.diagnostic(
                         false,
@@ -517,6 +579,9 @@ impl<'a> Engine<'a> {
                 }
                 let pct = 100 - tmp_len * 100 / src_len.max(1);
                 let renamed = self.note_renamed(path, target, base_name);
+                if src_hash.is_some() {
+                    self.journal_op(true, path, target, renamed, src_hash);
+                }
                 self.out.emit(&Event {
                     action: Action::Converted,
                     source: path,
@@ -562,6 +627,7 @@ impl<'a> Engine<'a> {
             Ok(target) => {
                 let target = target.as_path();
                 let renamed = self.note_renamed(path, target, base_name);
+                self.journal_op(false, path, target, renamed, None);
                 self.out.emit(&Event {
                     action: Action::Moved,
                     source: path,
@@ -706,6 +772,13 @@ fn prune_empty(src: &Path, dirs: &BTreeSet<PathBuf>) -> usize {
 }
 
 /// Exécute tout le traitement et retourne le code de sortie.
+/// Fichiers de sortie optionnels de l'exécution (chemins déjà validés).
+#[derive(Clone, Copy)]
+pub struct OutputFiles<'a> {
+    pub report: Option<&'a Path>,
+    pub journal: Option<&'a Path>,
+}
+
 pub fn run(
     cfg: &Config,
     src: PathBuf,
@@ -713,8 +786,12 @@ pub fn run(
     otherwise: Option<PathBuf>,
     excludes: &scan::Excludes,
     root: &Path,
-    report: Option<&Path>,
+    files: OutputFiles<'_>,
 ) -> i32 {
+    let OutputFiles {
+        report,
+        journal: journal_path,
+    } = files;
     let dashboard = cfg.dashboard;
     let label = if cfg.dry_run {
         "déplacements prévus"
@@ -723,6 +800,23 @@ pub fn run(
     };
     let n_dests = rules_len_distinct(&rules, otherwise.as_deref());
     let mut engine = Engine::new(cfg, src.clone(), rules, otherwise);
+    if let Some(jp) = journal_path {
+        let opened = Journal::create(jp).and_then(|mut j| {
+            j.header(cfg, &src, root)?;
+            Ok(j)
+        });
+        match opened {
+            Ok(j) => engine.journal = Some(j),
+            Err(e) => {
+                let _ = fs::remove_file(jp);
+                eprintln!(
+                    "Erreur : création du journal impossible ({}) : {e}",
+                    jp.display()
+                );
+                return 2;
+            }
+        }
+    }
 
     if dashboard {
         println!("Inventaire des fichiers...");
@@ -795,11 +889,25 @@ pub fn run(
     if dashboard {
         print_details(st);
     }
-    let mut code = if st.errors == 0 && st.skipped == 0 {
+    let mut code = if st.errors == 0 && st.skipped == 0 && !engine.journal_failed {
         0
     } else {
         1
     };
+    if let Some(j) = engine.journal.as_mut() {
+        let totals = serde_json::json!({
+            "deplaces": st.moved, "renommes": st.renamed, "convertis": st.converted,
+            "conflits": st.skipped, "erreurs": st.errors, "non_classes": st.unmatched,
+        });
+        match j.finish(totals) {
+            Ok(()) if json => eprintln!("Journal écrit : {}", j.path.display()),
+            Ok(()) => println!("Journal écrit : {}", j.path.display()),
+            Err(e) => {
+                eprintln!("[ERREUR] Écriture du journal impossible : {e}");
+                code = code.max(1);
+            }
+        }
+    }
     if let Some(path) = report {
         let value = crate::report::build(st, cfg, &src, root);
         match crate::report::write(path, &value) {

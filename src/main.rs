@@ -1,6 +1,7 @@
 mod cli;
 mod convert;
 mod engine;
+mod journal;
 mod matcher;
 mod output;
 mod paths;
@@ -84,6 +85,49 @@ fn main() {
         file
     });
 
+    // Journal : uniquement en exécution réelle ; chemin validé avant tout traitement.
+    let journal_path = (!cfg.dry_run).then(|| {
+        let (full, explicit) = match &cfg.journal {
+            Some(j) => {
+                let p = Path::new(j);
+                (if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) }, true)
+            }
+            None => (
+                journal::default_path(journal::now_secs(), std::process::id()).unwrap_or_else(
+                    || fail("Emplacement du journal introuvable (HOME absent) : utiliser --journal."),
+                ),
+                false,
+            ),
+        };
+        if explicit {
+            let parent = full.parent().and_then(|d| std::fs::canonicalize(d).ok());
+            let Some(parent) = parent.filter(|d| d.is_dir()) else {
+                fail(&format!("Dossier du journal inexistant : {}", full.display()));
+            };
+            let file = parent.join(full.file_name().unwrap_or_default());
+            if file.starts_with(&src) {
+                fail("Le fichier de journal ne doit pas être dans SOURCE.");
+            }
+            file
+        } else {
+            if full.starts_with(&src) {
+                fail("Le dossier de journal par défaut est dans SOURCE : utiliser --journal.");
+            }
+            if let Err(e) = journal::ensure_parent(&full) {
+                fail(&format!("Dossier du journal inaccessible : {e}"));
+            }
+            full
+        }
+    });
+    if let Some(j) = &journal_path
+        && std::fs::symlink_metadata(j).is_ok()
+    {
+        fail(&format!(
+            "Le fichier de journal existe déjà : {}",
+            j.display()
+        ));
+    }
+
     // Valider toutes les cibles avant de déplacer le moindre fichier.
     let rules: Vec<ResolvedRule> = cfg
         .rules
@@ -128,6 +172,9 @@ fn main() {
         otherwise,
         &excludes,
         &root,
-        report_path.as_deref(),
+        engine::OutputFiles {
+            report: report_path.as_deref(),
+            journal: journal_path.as_deref(),
+        },
     ));
 }

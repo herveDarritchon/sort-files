@@ -73,8 +73,15 @@ pub fn run_in(cwd: &Path, args: &[&str]) -> Output {
         .current_dir(cwd)
         .stdin(Stdio::null())
         .env("NO_COLOR", "1")
+        // Journal par défaut isolé : jamais dans le vrai $HOME.
+        .env("XDG_STATE_HOME", state_home(cwd))
         .output()
         .expect("lancement du binaire")
+}
+
+/// Dossier d'état (journaux par défaut) utilisé par `run_in` pour `cwd`.
+pub fn state_home(cwd: &Path) -> PathBuf {
+    cwd.join(".sortfiles-state")
 }
 
 pub fn code(out: &Output) -> i32 {
