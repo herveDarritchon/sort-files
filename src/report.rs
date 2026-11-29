@@ -55,6 +55,7 @@ pub fn build(st: &Stats, cfg: &Config, src: &Path, root: &Path) -> Value {
             "octets_source": st.bytes_in, "octets_finaux": st.bytes_out,
             "convertis": st.converted, "conserves_tels_quels": st.kept_original,
             "octets_economises": st.saved_bytes,
+            "dossiers_supprimes": st.dirs_removed,
         },
         "destinations": dests,
         "par_type": by_ext,

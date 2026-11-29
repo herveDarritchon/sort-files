@@ -7,7 +7,7 @@ use crate::paths::check_directory_path;
 use crate::scan;
 use crate::ui;
 use std::fs::{self, OpenOptions};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -72,6 +72,7 @@ pub struct Stats {
     pub converted: usize,
     pub kept_original: usize,
     pub saved_bytes: u64,
+    pub dirs_removed: usize,
     /// Taille source des seuls fichiers convertis (base du % de gain).
     pub converted_in: u64,
     pub bytes_in: u64,
@@ -154,6 +155,8 @@ pub struct Engine<'a> {
     /// Taille et extension du fichier en cours de traitement.
     cur_size: u64,
     cur_ext: String,
+    /// Dossiers d'origine d'où un fichier a été retiré (candidats à la suppression).
+    emptied: BTreeSet<PathBuf>,
 }
 
 impl<'a> Engine<'a> {
@@ -179,6 +182,7 @@ impl<'a> Engine<'a> {
             planned: Vec::new(),
             cur_size: 0,
             cur_ext: String::new(),
+            emptied: BTreeSet::new(),
         }
     }
 
@@ -213,6 +217,17 @@ impl<'a> Engine<'a> {
                 Outcome::Error => d.errors += 1,
             }
         }
+    }
+
+    fn mark_emptied(&mut self, path: &Path) {
+        if let Some(parent) = path.parent() {
+            self.emptied.insert(parent.to_path_buf());
+        }
+    }
+
+    /// Supprime les dossiers d'origine vidés par ce tri (jamais SOURCE).
+    pub fn prune_dirs(&mut self) {
+        self.stats.dirs_removed = prune_empty(&self.src, &self.emptied);
     }
 
     fn dest_index(&self, folder: &Path) -> Option<usize> {
@@ -403,6 +418,7 @@ impl<'a> Engine<'a> {
                     println!("[CONVERTI] {} -> {} (-{pct}%)", path.display(), target.display());
                 }
                 self.record(Outcome::Moved, idx);
+                self.mark_emptied(path);
                 let ext = self.cur_ext.clone();
                 self.stats.add_done(idx, &ext, path, src_len, Some(tmp_len), true, false);
             }
@@ -433,6 +449,7 @@ impl<'a> Engine<'a> {
                     println!("[DEPLACE] {} -> {}", path.display(), target.display());
                 }
                 self.record(Outcome::Moved, idx);
+                self.mark_emptied(path);
                 let (ext, size) = (self.cur_ext.clone(), self.cur_size);
                 self.stats.add_done(idx, &ext, path, size, Some(size), false, kept);
             }
@@ -468,6 +485,26 @@ fn move_no_clobber(from: &Path, to: &Path) -> io::Result<()> {
         }
     }
     result
+}
+
+/// Supprime avec `remove_dir` (refuse les dossiers non vides) les dossiers
+/// candidats puis leurs parents, sans jamais remonter jusqu'à `src` inclus.
+fn prune_empty(src: &Path, dirs: &BTreeSet<PathBuf>) -> usize {
+    let mut removed = 0;
+    for dir in dirs.iter().rev() {
+        let mut cur = dir.as_path();
+        while cur != src && cur.starts_with(src) {
+            if fs::remove_dir(cur).is_err() {
+                break;
+            }
+            removed += 1;
+            match cur.parent() {
+                Some(p) => cur = p,
+                None => break,
+            }
+        }
+    }
+    removed
 }
 
 /// Exécute tout le traitement et retourne le code de sortie.
@@ -508,6 +545,9 @@ pub fn run(
         engine.process_file(path);
         engine.stats.processed += 1;
         reporter.update(&engine.stats);
+    }
+    if !cfg.dry_run {
+        engine.prune_dirs();
     }
     engine.stats.elapsed = engine.stats.started.map(|t| t.elapsed()).unwrap_or_default().max(Duration::from_millis(1));
     reporter.finish(&engine.stats);
@@ -564,5 +604,35 @@ fn print_details(st: &Stats) {
     }
     for (i, d) in st.error_details.iter().enumerate() {
         print!("\n[ERREUR {}]\n{d}", i + 1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prune_only_emptied_chain() {
+        let root = std::env::temp_dir().join(format!("sortfiles-prune-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for d in ["a/b/c", "vide", "garde"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        fs::write(root.join("garde/.DS_Store"), "x").unwrap();
+        fs::create_dir_all(root.join("mixte/sous")).unwrap();
+        fs::write(root.join("mixte/reste.txt"), "x").unwrap();
+        let mut set = BTreeSet::new();
+        for d in ["a/b/c", "garde", "mixte/sous"] {
+            set.insert(root.join(d));
+        }
+        let n = prune_empty(&root, &set);
+        assert_eq!(n, 4); // c, b, a, mixte/sous
+        assert!(!root.join("a").exists());
+        assert!(root.join("vide").exists());
+        assert!(root.join("garde").exists());
+        assert!(root.join("mixte/reste.txt").exists());
+        assert!(!root.join("mixte/sous").exists());
+        assert!(root.exists());
+        let _ = fs::remove_dir_all(&root);
     }
 }

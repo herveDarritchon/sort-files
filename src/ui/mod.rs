@@ -202,6 +202,9 @@ pub fn sections(st: &Stats) -> Vec<(String, Vec<String>)> {
 
 /// Affiche les sections sous forme de texte (dashboard et bilan texte).
 pub fn print_sections(st: &Stats, style: Style) {
+    if st.dirs_removed > 0 {
+        println!("\n{}", style.grey(&format!("Dossiers vides supprimés : {}", thousands(st.dirs_removed))));
+    }
     for (title, lines) in sections(st) {
         println!("\n{}", style.bold(&title));
         for l in lines {

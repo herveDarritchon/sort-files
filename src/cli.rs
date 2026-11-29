@@ -19,6 +19,9 @@ Sans --otherwise, les fichiers non classés restent en place.
 En mode dashboard, les fichiers non classés ne sont pas listés ;
 les erreurs et conflits sont détaillés en fin de bilan (cause, source et cible).
 Hors terminal, progression par paliers.
+Les fichiers et dossiers cachés (nom commençant par « . ») sont ignorés ; les liens
+symboliques ne sont pas suivis. Après un déplacement réel, les dossiers d'origine
+vidés par le tri sont supprimés (jamais SOURCE, jamais un dossier non vide).
 Les fichiers existants ne sont jamais volontairement écrasés.
 SOURCE et les dossiers cibles ne doivent pas être imbriqués.
 Les contenus binaires (PDF, Office, images, etc.) ne sont pas extraits.

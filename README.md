@@ -184,7 +184,13 @@ SOURCE/autre/readme.txt               -->  (non classé)
 
 Précisions : seuls les dossiers **sous** `SOURCE` comptent (le nom de `SOURCE` et de ses parents est ignoré) ; l'ordre des règles reste prioritaire (un fichier d'un dossier correspondant à une règle antérieure part avec cette règle) ; `--content-only` désactive cette correspondance par dossier.
 
-Ce qui est ignoré : les liens symboliques de la source (non suivis) et tout ce qui n'est pas un fichier ordinaire.
+Ce qui est ignoré :
+
+- les **liens symboliques** (vers fichier ou dossier) : jamais suivis, jamais déplacés ;
+- les **fichiers et dossiers cachés** (nom commençant par `.` : `.DS_Store`, `._*`, `.git`, `.env`…) : non parcourus, non comptés, jamais déplacés ni lus ;
+- tout ce qui n'est pas un fichier ordinaire.
+
+**Dossiers vidés** : après un déplacement réel, les dossiers d'origine que le tri a **vidés** sont supprimés (avec leurs parents devenus vides), `SOURCE` exclue. Un dossier qui contient encore quelque chose (fichier non classé, conflit, erreur, fichier caché) est conservé, de même qu'un dossier qui était déjà vide avant l'exécution. Seul `remove_dir` est utilisé : aucun contenu n'est jamais supprimé par cette étape. Rien n'est supprimé en `--dry-run`.
 
 ---
 
@@ -354,7 +360,7 @@ Contenu :
   "debit_fichiers_par_s": 84.2,
   "totaux": { "analyses": 1044, "deplaces": 980, "non_classes": 60, "conflits": 2, "erreurs": 2,
               "octets_source": 0, "octets_finaux": 0, "convertis": 0,
-              "conserves_tels_quels": 0, "octets_economises": 0 },
+              "conserves_tels_quels": 0, "octets_economises": 0, "dossiers_supprimes": 0 },
   "destinations": [ { "dossier": "Factures", "deplaces": 54, "octets_source": 0, "octets_finaux": 0, "...": "..." } ],
   "par_type": [ { "extension": "pdf", "fichiers": 120, "octets": 0 } ],
   "non_classes_par_type": [ { "extension": "xyz", "fichiers": 3 } ],
@@ -468,7 +474,8 @@ sort-files --otherwise Divers ~/Source ~/Destination
 - **Pas d'écrasement.** La cible est réservée par création exclusive (`create_new`) avant le déplacement. Si elle existe déjà, ou apparaît entre-temps, c'est un **conflit** et la source reste en place.
 - **Pas de suppression sans cible valide.** Avec `--compress`, l'original n'est supprimé qu'après écriture complète du fichier converti, non vide et plus petit.
 - **Lecture en échec = pas de déplacement.**
-- **Liens symboliques.** Ceux de la source ne sont pas suivis ; un dossier cible qui est (ou traverse) un lien symbolique ou un fichier est refusé.
+- **Suppression de dossiers.** Seuls les dossiers vidés par le tri sont supprimés, avec `remove_dir` (refuse tout dossier non vide) ; jamais `SOURCE`, jamais de contenu.
+- **Liens symboliques et fichiers cachés.** Ceux de la source ne sont ni suivis ni touchés ; un dossier cible qui est (ou traverse) un lien symbolique ou un fichier est refusé.
 - **Validation préalable.** Toutes les destinations sont contrôlées avant le premier déplacement.
 - **Entre volumes.** Si `rename` échoue car la destination est sur un autre disque, l'outil copie puis supprime la source.
 - **Simulation fidèle.** `--dry-run` signale aussi les conflits entre deux fichiers visant la même cible.
