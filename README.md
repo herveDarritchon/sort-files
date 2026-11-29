@@ -190,6 +190,20 @@ Ce qui est ignoré :
 - les **fichiers et dossiers cachés** (nom commençant par `.` : `.DS_Store`, `._*`, `.git`, `.env`…) : non parcourus, non comptés, jamais déplacés ni lus ;
 - tout ce qui n'est pas un fichier ordinaire.
 
+<a id="exclusions"></a>
+**Exclusions** : `--exclude REGEXP` (répétable) et un fichier `.sortignore` à la racine de `SOURCE` écartent des fichiers ou des dossiers du tri.
+
+- Le motif est une expression régulière, **non ancrée** (comme les règles), testée sur le **chemin relatif à `SOURCE`**, séparateur `/`, sans `./` (`archives/2024/a.txt`). Ancrer avec `^` et `$` : `--exclude '^node_modules$'` (dossier à la racine), `--exclude '(^|/)cache($|/)'` (à toute profondeur), `--exclude '\.tmp$'` (extension).
+- `-i` s'applique aussi aux exclusions.
+- Un **dossier exclu n'est pas parcouru** : son contenu n'est ni lu, ni déplacé, ni compté comme non classé, même s'il satisfait une règle. Le dossier reste en place.
+- `.sortignore` : une regexp par ligne ; les lignes vides et celles commençant par `#` sont ignorées ; fichier en UTF-8. Ses motifs s'ajoutent à ceux de `--exclude`. Le fichier lui-même, caché, n'est jamais trié.
+- Une regexp invalide (option ou `.sortignore`) arrête l'outil avant tout déplacement (code 2).
+- Le bilan indique le nombre d'éléments exclus (`, N exclus`, seulement si N > 0 ; un dossier compte pour 1) ; `--report` contient `totaux.exclus`. Les fichiers cachés restent ignorés d'office et ne sont pas comptés.
+
+```sh
+sort-files -s ~/Downloads -r facture Factures --exclude '^archives$' --exclude '\.tmp$'
+```
+
 **Dossiers vidés** : après un déplacement réel, les dossiers d'origine que le tri a **vidés** sont supprimés (avec leurs parents devenus vides), `SOURCE` exclue. Un dossier qui contient encore quelque chose (fichier non classé, conflit, erreur, fichier caché) est conservé, de même qu'un dossier qui était déjà vide avant l'exécution. Seul `remove_dir` est utilisé : aucun contenu n'est jamais supprimé par cette étape. Rien n'est supprimé en `--dry-run`.
 
 ---
@@ -209,6 +223,7 @@ Ce qui est ignoré :
 | `-v, -vv` | | Verbosité : `-v` ajoute la règle appliquée, `-vv` ajoute la portée de recherche et le motif de non-classement. Voir [§8.4](#84-niveaux-de-verbosité-et-format-json). |
 | `--quiet` | | N'affiche que le bilan et les erreurs/conflits. Incompatible avec `-v`. Distinct de `-q`. |
 | `--format` | `text`\|`json` | Format des lignes d'action (défaut `text`). `json` : une ligne JSON par action. Incompatible avec `-p`. |
+| `--exclude` | `REGEXP` | Exclut du tri les fichiers/dossiers dont le chemin relatif à `SOURCE` correspond. Répétable. Voir [§3](#exclusions). |
 | `-p, --dashboard` | | Progression et bilan par destination, sans log par fichier. |
 | `--name-only` | | Cherche uniquement dans le nom. Incompatible avec `--content-only`. |
 | `--content-only` | | Cherche uniquement dans le contenu texte. |
@@ -400,7 +415,7 @@ Contenu :
   "compression": true,
   "duree_s": 12.4,
   "debit_fichiers_par_s": 84.2,
-  "totaux": { "analyses": 1044, "deplaces": 980, "non_classes": 60, "conflits": 2, "erreurs": 2,
+  "totaux": { "analyses": 1044, "deplaces": 980, "non_classes": 60, "exclus": 0, "conflits": 2, "erreurs": 2,
               "octets_source": 0, "octets_finaux": 0, "convertis": 0,
               "conserves_tels_quels": 0, "octets_economises": 0, "dossiers_supprimes": 0 },
   "destinations": [ { "dossier": "Factures", "deplaces": 54, "octets_source": 0, "octets_finaux": 0, "...": "..." } ],
@@ -548,6 +563,7 @@ sort-files --otherwise Divers ~/Source ~/Destination
 - **Lecture en échec = pas de déplacement.**
 - **Suppression de dossiers.** Seuls les dossiers vidés par le tri sont supprimés, avec `remove_dir` (refuse tout dossier non vide) ; jamais `SOURCE`, jamais de contenu.
 - **Liens symboliques et fichiers cachés.** Ceux de la source ne sont ni suivis ni touchés ; un dossier cible qui est (ou traverse) un lien symbolique ou un fichier est refusé.
+- **Exclusions respectées.** Un fichier ou dossier exclu (`--exclude`, `.sortignore`) n'est ni lu, ni déplacé, ni supprimé ; un dossier exclu n'est même pas parcouru.
 - **Validation préalable.** Toutes les destinations sont contrôlées avant le premier déplacement.
 - **Entre volumes.** Si `rename` échoue car la destination est sur un autre disque, l'outil copie puis supprime la source.
 - **Simulation fidèle.** `--dry-run` signale aussi les conflits entre deux fichiers visant la même cible.

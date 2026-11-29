@@ -129,6 +129,9 @@ struct Cli {
     /// Format des lignes d'action : text (défaut) ou json (une ligne par action)
     #[arg(long, value_enum, default_value_t = Format::Text)]
     format: Format,
+    /// Exclure du tri les chemins (relatifs à SOURCE) correspondant à REGEXP ; répétable
+    #[arg(long, value_name = "REGEXP", action = ArgAction::Append, value_parser = text)]
+    exclude: Vec<String>,
     /// Générer le script de complétion pour un shell
     #[arg(long, value_name = "SHELL")]
     completions: Option<Shell>,
@@ -180,6 +183,7 @@ pub struct Config {
     pub verbose: u8,
     pub quiet: bool,
     pub format: Format,
+    pub exclude: Vec<String>,
 }
 
 pub enum Parsed {
@@ -216,6 +220,14 @@ pub fn parse_from(args: &[String]) -> Result<Parsed, clap::Error> {
             return Err(fail(
                 &mut cmd,
                 &format!("Expression régulière invalide « {} » : {e}", r.pattern),
+            ));
+        }
+    }
+    for pattern in &cli.exclude {
+        if let Err(e) = regex::Regex::new(pattern) {
+            return Err(fail(
+                &mut cmd,
+                &format!("Expression régulière d'exclusion invalide « {pattern} » : {e}"),
             ));
         }
     }
@@ -267,6 +279,7 @@ pub fn parse_from(args: &[String]) -> Result<Parsed, clap::Error> {
         verbose: cli.verbose,
         quiet: cli.quiet,
         format: cli.format,
+        exclude: cli.exclude,
     })))
 }
 
@@ -369,6 +382,15 @@ mod tests {
         assert!(p(&["-s", "x", "-r", "a.*b|^c\\d+$", "A"]).is_ok());
         assert!(p(&["-s", "x", "a", "b", "--otherwise", "z"]).is_err());
         assert!(p(&["--completions", "zsh"]).is_ok());
+    }
+
+    #[test]
+    fn exclude_option() {
+        let base = ["-s", "s", "--otherwise", "o"];
+        assert!(cfg(&base).exclude.is_empty());
+        let c = cfg(&[&base[..], &["--exclude", "^a$", "--exclude", r"\.tmp$"]].concat());
+        assert_eq!(c.exclude, ["^a$", r"\.tmp$"]);
+        assert!(p(&[&base[..], &["--exclude", "("]].concat()).is_err());
     }
 
     #[test]
