@@ -2,6 +2,7 @@
 
 use clap::builder::styling::{AnsiColor, Styles};
 use clap::error::ErrorKind;
+use clap::parser::ValueSource;
 use clap::{ArgAction, ArgMatches, Command, CommandFactory, FromArgMatches, Parser};
 use clap_complete::Shell;
 
@@ -25,6 +26,9 @@ Hors terminal, progression par paliers.
 Les fichiers et dossiers cachés (nom commençant par « . ») sont ignorés ; les liens
 symboliques ne sont pas suivis. Après un déplacement réel, les dossiers d'origine
 vidés par le tri sont supprimés (jamais SOURCE, jamais un dossier non vide).
+--config FICHIER lance le tri décrit par un fichier JSON, sans autre option. Clés : source,
+destination, rules (tableau ordonné de {\"pattern\", \"folder\", \"type\": \"rule\"|\"rule-not\"}),
+otherwise, dry_run ; chemins relatifs au dossier courant.
 Les fichiers existants ne sont jamais volontairement écrasés.
 SOURCE et les dossiers cibles ne doivent pas être imbriqués.
 Les contenus binaires (PDF, Office, images, etc.) ne sont pas extraits.
@@ -58,7 +62,7 @@ const STYLES: Styles = Styles::styled()
     .literal(AnsiColor::Green.on_default().bold())
     .placeholder(AnsiColor::Cyan.on_default());
 
-fn text(s: &str) -> Result<String, String> {
+pub(crate) fn text(s: &str) -> Result<String, String> {
     if s.is_empty() {
         Err("La chaîne ne doit pas être vide.".into())
     } else if s.contains('\n') {
@@ -147,6 +151,9 @@ struct Cli {
     /// overwrite-older (remplace une cible plus ancienne, sauvegardée pour undo)
     #[arg(long, value_enum, default_value_t = OnConflict::Skip)]
     on_conflict: OnConflict,
+    /// Lancer le tri décrit par un fichier JSON (exclusif : aucune autre option)
+    #[arg(long, value_name = "FICHIER", value_parser = text)]
+    config: Option<String>,
     /// Générer le script de complétion pour un shell
     #[arg(long, value_name = "SHELL")]
     completions: Option<Shell>,
@@ -246,14 +253,16 @@ pub fn parse_clean(args: &[String]) -> Result<CleanConfig, clap::Error> {
     })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, clap::ValueEnum)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, clap::ValueEnum)]
 pub enum Format {
+    #[default]
     Text,
     Json,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, clap::ValueEnum)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, clap::ValueEnum)]
 pub enum OnConflict {
+    #[default]
     Skip,
     Rename,
     OverwriteOlder,
@@ -316,6 +325,25 @@ pub fn parse_from(args: &[String]) -> Result<Parsed, clap::Error> {
     let mut cmd = Cli::command();
     let matches = cmd.try_get_matches_from_mut(args)?;
     let cli = Cli::from_arg_matches(&matches).map_err(|e| e.format(&mut cmd))?;
+    if let Some(path) = &cli.config {
+        let other = cmd.get_arguments().find(|a| {
+            a.get_id() != "config"
+                && matches.value_source(a.get_id().as_str()) == Some(ValueSource::CommandLine)
+        });
+        if let Some(a) = other {
+            let name = a
+                .get_long()
+                .map_or("SOURCE DESTINATION".to_string(), |l| format!("--{l}"));
+            let msg = format!(
+                "--config est exclusif : ne pas le combiner avec d'autres options (« {name} » trouvée)."
+            );
+            return Err(cmd.error(ErrorKind::ValueValidation, msg));
+        }
+        return crate::config_file::load(path)
+            .and_then(build_config)
+            .map(|c| Parsed::Run(Box::new(c)))
+            .map_err(|msg| cmd.error(ErrorKind::ValueValidation, msg));
+    }
     if let Some(shell) = cli.completions {
         return Ok(Parsed::Completions(shell));
     }
@@ -358,7 +386,7 @@ pub fn parse_from(args: &[String]) -> Result<Parsed, clap::Error> {
 
 /// Options brutes, indépendantes de clap (règles déjà ordonnées). Point d'entrée
 /// partagé de la validation : la ligne de commande et, plus tard, un fichier JSON.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct RawOptions {
     pub rules: Vec<Rule>,
     pub otherwise: Option<String>,

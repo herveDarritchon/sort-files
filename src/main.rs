@@ -1,5 +1,6 @@
 mod clean;
 mod cli;
+mod config_file;
 mod convert;
 mod engine;
 mod journal;
