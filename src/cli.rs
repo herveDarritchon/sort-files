@@ -120,12 +120,27 @@ struct Cli {
     /// Écrire le rapport d'exécution au format JSON (fichier inexistant)
     #[arg(long, value_name = "FICHIER", value_parser = text)]
     report: Option<String>,
+    /// Niveau de détail : -v règle appliquée, -vv détails de décision
+    #[arg(short = 'v', long, action = ArgAction::Count, conflicts_with = "quiet")]
+    verbose: u8,
+    /// N'afficher que le bilan et les erreurs
+    #[arg(long)]
+    quiet: bool,
+    /// Format des lignes d'action : text (défaut) ou json (une ligne par action)
+    #[arg(long, value_enum, default_value_t = Format::Text)]
+    format: Format,
     /// Générer le script de complétion pour un shell
     #[arg(long, value_name = "SHELL")]
     completions: Option<Shell>,
     /// Ancienne syntaxe : SOURCE DESTINATION
     #[arg(value_name = "SOURCE DESTINATION", hide = true)]
     positional: Vec<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, clap::ValueEnum)]
+pub enum Format {
+    Text,
+    Json,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -162,6 +177,9 @@ pub struct Config {
     pub dashboard: bool,
     pub compress: bool,
     pub report: Option<String>,
+    pub verbose: u8,
+    pub quiet: bool,
+    pub format: Format,
 }
 
 pub enum Parsed {
@@ -222,6 +240,12 @@ pub fn parse_from(args: &[String]) -> Result<Parsed, clap::Error> {
             "Indiquer au moins une règle ou --otherwise.",
         ));
     }
+    if cli.format == Format::Json && cli.dashboard {
+        return Err(fail(
+            &mut cmd,
+            "--format json est incompatible avec --dashboard.",
+        ));
+    }
     let mode = match (cli.name_only, cli.content_only) {
         (true, _) => SearchMode::Name,
         (_, true) => SearchMode::Content,
@@ -240,6 +264,9 @@ pub fn parse_from(args: &[String]) -> Result<Parsed, clap::Error> {
         dashboard: cli.dashboard,
         compress: cli.compress,
         report: cli.report,
+        verbose: cli.verbose,
+        quiet: cli.quiet,
+        format: cli.format,
     })))
 }
 
@@ -342,5 +369,26 @@ mod tests {
         assert!(p(&["-s", "x", "-r", "a.*b|^c\\d+$", "A"]).is_ok());
         assert!(p(&["-s", "x", "a", "b", "--otherwise", "z"]).is_err());
         assert!(p(&["--completions", "zsh"]).is_ok());
+    }
+
+    #[test]
+    fn verbosity_and_format_options() {
+        let base = ["-s", "s", "--otherwise", "o"];
+        let with = |extra: &[&str]| p(&[&base[..], extra].concat());
+        let c = cfg(&base);
+        assert_eq!((c.verbose, c.quiet, c.format), (0, false, Format::Text));
+        let c = cfg(&[&base[..], &["-vv"]].concat());
+        assert_eq!(c.verbose, 2);
+        assert!(cfg(&[&base[..], &["--quiet"]].concat()).quiet);
+        assert_eq!(
+            cfg(&[&base[..], &["--format", "json"]].concat()).format,
+            Format::Json
+        );
+        assert!(with(&["--quiet", "-v"]).is_err());
+        assert!(with(&["--format", "xml"]).is_err());
+        assert!(with(&["--format", "json", "-p"]).is_err());
+        assert!(with(&["--format", "text", "-p"]).is_ok());
+        // -q reste --hide-unmatched
+        assert!(cfg(&[&base[..], &["-q"]].concat()).hide_unmatched);
     }
 }
