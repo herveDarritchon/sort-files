@@ -2,7 +2,7 @@
 //! toucher un fichier absent ou modifié.
 
 use crate::cli::{Format, UndoConfig};
-use crate::journal::{self, Entry};
+use crate::journal::{self, Backup, Entry};
 use crate::paths::move_no_clobber;
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -69,6 +69,81 @@ struct Totals {
     errors: usize,
     dirs_created: usize,
     removed: usize,
+    /// Anciennes cibles (remplacées par `overwrite-older`) remises en place.
+    backups_restored: usize,
+}
+
+/// Contrôle la sauvegarde d'un remplacement : `Some((action, tag, note))` si
+/// elle est absente ou modifiée (l'annulation du fichier est alors abandonnée).
+fn backup_problem(b: &Backup) -> Option<(&'static str, &'static str, String)> {
+    match regular_hash(&b.path) {
+        Ok(None) => Some((
+            "sauvegarde_absente",
+            "SAUVEGARDE ABSENTE",
+            format!("{} : rien restauré", b.path.display()),
+        )),
+        Ok(Some(h)) if h != b.hash => Some((
+            "sauvegarde_modifiee",
+            "SAUVEGARDE MODIFIEE",
+            format!("{} : rien restauré", b.path.display()),
+        )),
+        Ok(Some(_)) => None,
+        Err(e) => Some((
+            "erreur",
+            "ERREUR",
+            format!("lecture de la sauvegarde : {e}"),
+        )),
+    }
+}
+
+/// Remet l'ancienne cible à sa place (le chemin vient d'être libéré).
+fn put_back(e: &Entry, t: &mut Totals, out: &Reporter) {
+    let Some(b) = &e.backup else {
+        return;
+    };
+    match move_no_clobber(&b.path, &e.target) {
+        Ok(()) => {
+            t.backups_restored += 1;
+            out.line(
+                "cible_restauree",
+                "CIBLE RESTAUREE",
+                &e.source,
+                &e.target,
+                false,
+                "ancienne cible remise en place",
+            );
+        }
+        Err(err) => {
+            t.errors += 1;
+            out.line(
+                "erreur",
+                "ERREUR",
+                &e.source,
+                &e.target,
+                true,
+                &format!(
+                    "restauration de l'ancienne cible : {err} ; sauvegarde conservée : {}",
+                    b.path.display()
+                ),
+            );
+        }
+    }
+}
+
+/// Vérifie la sauvegarde ; rapporte et compte le problème, `true` si bloquant.
+fn blocked_by_backup(e: &Entry, t: &mut Totals, out: &Reporter) -> bool {
+    let Some(problem) = e.backup.as_ref().and_then(backup_problem) else {
+        return false;
+    };
+    if problem.0 == "erreur" {
+        t.errors += 1;
+    } else if problem.0 == "sauvegarde_absente" {
+        t.missing += 1;
+    } else {
+        t.modified += 1;
+    }
+    out.line(problem.0, problem.1, &e.source, &e.target, true, &problem.2);
+    true
 }
 
 pub(crate) fn regular_hash(path: &Path) -> io::Result<Option<String>> {
@@ -187,6 +262,19 @@ pub fn run(cfg: &UndoConfig) -> i32 {
         } else {
             "restaurés"
         };
+        let backups = if totals.backups_restored > 0 {
+            format!(
+                ", {} anciennes cibles {}",
+                totals.backups_restored,
+                if cfg.dry_run {
+                    "à restaurer"
+                } else {
+                    "restaurées"
+                }
+            )
+        } else {
+            String::new()
+        };
         let removed = if totals.removed > 0 {
             format!(
                 ", {} convertis {}",
@@ -201,7 +289,7 @@ pub fn run(cfg: &UndoConfig) -> i32 {
             String::new()
         };
         println!(
-            "\nBilan undo : {} {label}, {} absents, {} modifiés, {} conflits, {} non annulables, {} erreurs, {} dossiers {}{removed}.",
+            "\nBilan undo : {} {label}, {} absents, {} modifiés, {} conflits, {} non annulables, {} erreurs, {} dossiers {}{removed}{backups}.",
             totals.restored,
             totals.missing,
             totals.modified,
@@ -239,7 +327,13 @@ fn undo_entries(entries: &[Entry], dry_run: bool, out: &Reporter) -> Totals {
                 src,
                 dst,
                 true,
-                "conversion : original supprimé, non restaurable",
+                &match &e.backup {
+                    Some(b) => format!(
+                        "conversion : original supprimé, non restaurable ; ancienne cible sauvegardée : {}",
+                        b.path.display()
+                    ),
+                    None => "conversion : original supprimé, non restaurable".to_string(),
+                },
             );
             continue;
         }
@@ -297,7 +391,11 @@ fn undo_entries(entries: &[Entry], dry_run: bool, out: &Reporter) -> Totals {
                     "la source existe déjà, rien écrasé",
                 );
             }
-            Verdict::Restore => restore(e, dry_run, &mut planned_dirs, &mut t, out),
+            Verdict::Restore => {
+                if !blocked_by_backup(e, &mut t, out) {
+                    restore(e, dry_run, &mut planned_dirs, &mut t, out);
+                }
+            }
         }
     }
     t
@@ -367,8 +465,12 @@ fn undo_converted(e: &Entry, dry_run: bool, t: &mut Totals, out: &Reporter) {
                 "original modifié, converti conservé",
             );
         }
+        Verdict::RemoveConverted if blocked_by_backup(e, t, out) => {}
         Verdict::RemoveConverted if dry_run => {
             t.removed += 1;
+            if e.backup.is_some() {
+                t.backups_restored += 1;
+            }
             out.line(
                 "simule",
                 "DRY-RUN",
@@ -381,6 +483,7 @@ fn undo_converted(e: &Entry, dry_run: bool, t: &mut Totals, out: &Reporter) {
         Verdict::RemoveConverted => match fs::remove_file(dst) {
             Ok(()) => {
                 t.removed += 1;
+                put_back(e, t, out);
                 out.line(
                     "retire",
                     "RETIRE",
@@ -431,7 +534,13 @@ fn restore(
         t.dirs_created += new_dirs.len();
         planned.extend(new_dirs);
         t.restored += 1;
-        out.line("simule", "DRY-RUN", src, dst, false, "");
+        let note = if e.backup.is_some() {
+            t.backups_restored += 1;
+            "restaurerait aussi l'ancienne cible"
+        } else {
+            ""
+        };
+        out.line("simule", "DRY-RUN", src, dst, false, note);
         return;
     }
     if let Some(p) = parent
@@ -453,6 +562,7 @@ fn restore(
             t.restored += 1;
             t.dirs_created += new_dirs.len();
             out.line("restaure", "RESTAURE", src, dst, false, "");
+            put_back(e, t, out);
         }
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
             t.conflicts += 1;

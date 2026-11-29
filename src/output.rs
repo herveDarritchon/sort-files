@@ -29,6 +29,8 @@ pub struct Event<'a> {
     pub note: Option<String>,
     /// La cible a reçu un suffixe (`--on-conflict rename`).
     pub renamed: bool,
+    /// Une cible plus ancienne a été (ou serait) remplacée (`overwrite-older`).
+    pub replaced: bool,
 }
 
 pub struct Output {
@@ -89,6 +91,13 @@ impl Output {
         }
         if ev.renamed {
             line.push_str(" (renommé)");
+        }
+        if ev.replaced {
+            line.push_str(if ev.action == Action::DryRun {
+                " (remplacerait une cible plus ancienne)"
+            } else {
+                " (remplacé)"
+            });
         }
         if self.verbosity >= 1
             && let Some(rule) = ev.rule
@@ -157,6 +166,9 @@ fn json_line(ev: &Event) -> String {
     if ev.renamed {
         line["renomme"] = Value::Bool(true);
     }
+    if ev.replaced {
+        line["remplace"] = Value::Bool(true);
+    }
     line.to_string()
 }
 
@@ -191,6 +203,7 @@ mod tests {
             rule: Some(r),
             note: None,
             renamed: false,
+            replaced: false,
         }
     }
 
@@ -233,6 +246,24 @@ mod tests {
     }
 
     #[test]
+    fn replaced_flag_in_text_and_json() {
+        let (s, t, r) = (PathBuf::from("/s/a"), PathBuf::from("/d/a"), rule());
+        let mut ev = moved(&s, &t, &r);
+        ev.replaced = true;
+        assert_eq!(
+            out(Format::Text, 0, false).render(&ev).unwrap(),
+            "[DEPLACE] /s/a -> /d/a (remplacé)"
+        );
+        let v: Value =
+            serde_json::from_str(&out(Format::Json, 0, false).render(&ev).unwrap()).unwrap();
+        assert_eq!(v["remplace"], true);
+        ev.replaced = false;
+        let v: Value =
+            serde_json::from_str(&out(Format::Json, 0, false).render(&ev).unwrap()).unwrap();
+        assert!(v.get("remplace").is_none());
+    }
+
+    #[test]
     fn quiet_and_hidden_unmatched_suppress_lines() {
         let (s, t, r) = (PathBuf::from("/s/a"), PathBuf::from("/d/a"), rule());
         assert!(
@@ -247,6 +278,7 @@ mod tests {
             rule: None,
             note: None,
             renamed: false,
+            replaced: false,
         };
         let mut o = out(Format::Text, 2, false);
         assert!(
@@ -282,6 +314,7 @@ mod tests {
             rule: None,
             note: None,
             renamed: false,
+            replaced: false,
         };
         let v: Value =
             serde_json::from_str(&out(Format::Json, 0, false).render(&un).unwrap()).unwrap();

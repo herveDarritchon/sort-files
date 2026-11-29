@@ -13,6 +13,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const VERSION: u32 = 1;
 
+/// Ancienne cible sauvegardée avant un remplacement (`overwrite-older`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Backup {
+    pub path: PathBuf,
+    pub size: u64,
+    pub hash: String,
+}
+
 /// Une opération réussie, assez détaillée pour être inversée.
 pub struct Operation<'a> {
     pub converted: bool,
@@ -25,11 +33,13 @@ pub struct Operation<'a> {
     pub renamed: bool,
     /// Conversion qui a laissé l'original en place (`--keep-originals`).
     pub original_kept: bool,
+    /// Ancienne cible remplacée, sauvegardée (`--on-conflict overwrite-older`).
+    pub replaced: Option<&'a Backup>,
 }
 
 impl Operation<'_> {
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut v = json!({
             "type": "operation",
             "operation": if self.converted { "converti" } else { "deplace" },
             "resultat": "ok",
@@ -43,7 +53,15 @@ impl Operation<'_> {
             "original_conserve": self.converted && self.original_kept,
             // Une conversion qui supprime l'original est irréversible.
             "reversible": !self.converted || self.original_kept,
-        })
+        });
+        if let Some(b) = self.replaced {
+            v["remplace"] = json!({
+                "sauvegarde": b.path.display().to_string(),
+                "taille": b.size,
+                "empreinte": b.hash,
+            });
+        }
+        v
     }
 }
 
@@ -89,6 +107,7 @@ impl Journal {
             "on_conflict": match cfg.on_conflict {
                 OnConflict::Skip => "skip",
                 OnConflict::Rename => "rename",
+                OnConflict::OverwriteOlder => "overwrite-older",
             },
         }))
     }
@@ -188,6 +207,8 @@ pub struct Entry {
     pub hash_source: String,
     /// Conversion dont l'original a été conservé (annulable en retirant la cible).
     pub original_kept: bool,
+    /// Ancienne cible sauvegardée lors d'un remplacement.
+    pub backup: Option<Backup>,
 }
 
 /// Relit les opérations d'un journal. Une dernière ligne invalide (coupure
@@ -238,6 +259,14 @@ pub fn parse(text: &str) -> Result<Vec<Entry>, String> {
                         .unwrap_or_default()
                         .to_string(),
                     original_kept: v["original_conserve"].as_bool().unwrap_or(false),
+                    backup: v["remplace"]["sauvegarde"].as_str().map(|p| Backup {
+                        path: PathBuf::from(p),
+                        size: v["remplace"]["taille"].as_u64().unwrap_or(0),
+                        hash: v["remplace"]["empreinte"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_string(),
+                    }),
                 });
             }
             "fin" => {}
@@ -353,6 +382,7 @@ mod tests {
             hash_target: "h".into(),
             renamed: false,
             original_kept: false,
+            replaced: None,
         };
         j.record(&op).unwrap();
         // Lecture sans fin ni drop : l'opération est déjà présente.
@@ -379,6 +409,31 @@ mod tests {
         assert_eq!(e[0].source, PathBuf::from("/s/a"));
         assert!(!e[0].converted);
         assert_eq!(parse(&sample(r#"{"type":"oper"#)).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn replaced_backup_roundtrip_and_default_none() {
+        let b = Backup {
+            path: PathBuf::from("/j.backups/000001-a"),
+            size: 3,
+            hash: "h".into(),
+        };
+        let op = Operation {
+            converted: false,
+            source: Path::new("/s/a"),
+            target: Path::new("/d/a"),
+            size_source: 1,
+            size_target: 1,
+            hash_source: "x".into(),
+            hash_target: "x".into(),
+            renamed: false,
+            original_kept: false,
+            replaced: Some(&b),
+        };
+        let line = op.to_json().to_string();
+        let text = format!("{}\n{line}", r#"{"type":"debut","version":1}"#);
+        assert_eq!(parse(&text).unwrap()[0].backup, Some(b));
+        assert_eq!(parse(&sample("")).unwrap()[0].backup, None);
     }
 
     #[test]
@@ -427,6 +482,7 @@ mod tests {
             hash_target: "b".into(),
             renamed: true,
             original_kept: false,
+            replaced: None,
         };
         let v = op.to_json();
         assert_eq!(v["operation"], "converti");
