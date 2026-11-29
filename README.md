@@ -245,6 +245,7 @@ sort-files -s ~/Downloads -r facture Factures --flat --on-conflict rename
 | `-c, --compress` | | Convertit images en WebP et audio en OGG. Voir [§7](#7-compression---compress). |
 | `--keep-originals` | | Avec `--compress` : conserve l'original à sa place (aucune économie d'espace) ; la conversion devient annulable par `undo`. Voir [§7](#7-compression---compress). |
 | `--report` | `FICHIER` | Écrit le rapport d'exécution en JSON. Voir [§8](#8-rapport-dexécution). |
+| `clean` | `[JOURNAL]` | Sous-commande : supprime les originaux conservés par `--keep-originals`. Voir [§8.7](#87-supprimer-les-originaux-conservés-sort-files-clean). |
 | `undo` | `[JOURNAL]` | Sous-commande : annule une exécution à partir de son journal. Voir [§8.6](#86-annuler-un-tri-sort-files-undo). |
 | `--completions` | `SHELL` | Affiche le script de complétion et quitte. |
 | `-h, --help` | | Aide. |
@@ -361,6 +362,8 @@ Règles de fonctionnement :
 5. Les contrôles de conflit portent sur le **nom converti** (`photo.png` → `photo.webp`).
 
 **`--keep-originals`.** Avec `--compress --keep-originals`, l'original **n'est ni déplacé ni supprimé** : il reste dans `SOURCE`, et le fichier converti est créé dans le dossier de destination (même gestion des conflits). Le bilan indique « gain aucun (originaux conservés) », `octets_economises` vaut `0` et `totaux.originaux_conserves` compte les conversions concernées. L'option exige `--compress` (code `2` sinon) et double l'espace utilisé ; relancer le même tri reconvertira les originaux restés en place (conflit, ou suffixe avec `--on-conflict rename`).
+
+Pour supprimer les originaux plus tard, en 2 temps, utiliser `sort-files clean` ([§8.7](#87-supprimer-les-originaux-conservés-sort-files-clean)).
 
 > ⚠️ **Sans `--keep-originals`, une conversion n'est pas annulable** : l'original est supprimé et `sort-files undo` ne peut pas le restaurer (`[NON ANNULABLE]`). Avec l'option, `undo` retire le fichier converti (voir [§8.6](#86-annuler-un-tri-sort-files-undo)).
 
@@ -554,13 +557,40 @@ Le journal n'est jamais modifié. Relancer `undo` sur le même journal est sans 
 
 ---
 
+### 8.7 Supprimer les originaux conservés (`sort-files clean`)
+
+Tri en **2 temps** : d'abord créer la nouvelle version sans rien supprimer, puis supprimer les originaux une fois le résultat validé.
+
+```sh
+# 1. Convertir en gardant les originaux ; le journal sert de rapport
+sort-files -s ~/Photos -d ~/Archives -c --keep-originals -r '\.png$' Images --journal ~/photos.jsonl
+# 2a. Vérifier les fichiers convertis, puis simuler et supprimer les originaux
+sort-files clean ~/photos.jsonl -n
+sort-files clean ~/photos.jsonl
+# 2b. ... ou abandonner : retirer les fichiers convertis
+sort-files undo ~/photos.jsonl
+```
+
+`sort-files clean [JOURNAL] [-n] [--format json] [--quiet]` relit le journal (le plus récent par défaut, comme `undo`). Pour chaque conversion faite avec `--keep-originals`, l'**original** n'est supprimé que si le fichier converti **et** l'original ont toujours l'empreinte SHA-256 journalisée :
+
+- `[SUPPRIME]` : les deux empreintes sont conformes, l'original est supprimé ;
+- `[CONVERTI ABSENT]` / `[CONVERTI MODIFIE]` : l'original est conservé (il serait sinon la seule copie) ;
+- `[ORIGINAL MODIFIE]` : l'original a changé depuis le tri, il est conservé ;
+- `[DEJA NETTOYE]` : l'original a déjà été supprimé (relancer `clean` est sans danger).
+
+Les déplacements simples et les conversions faites **sans** `--keep-originals` sont ignorés. Après suppression, les dossiers d'origine **vidés** sont supprimés (jamais `SOURCE`, jamais un dossier non vide). Le journal n'est jamais modifié. Code de sortie : `0` si tout est nettoyé (ou simulé), `1` si au moins un original est conservé pour anomalie ou en cas d'erreur, `2` si le journal est introuvable ou invalide.
+
+> ⚠️ La suppression d'un original est **définitive**. Lancer d'abord `-n` et contrôler les fichiers convertis. Après `clean`, `sort-files undo` ne peut plus que signaler `[ORIGINAL ABSENT]` : les fichiers convertis sont conservés.
+
+---
+
 ## 9. Codes de sortie
 
 | Code | Signification |
 |---|---|
 | `0` | tout s'est bien passé (les non classés et les fichiers renommés par `--on-conflict rename` ne sont **pas** une erreur) |
 | `1` | au moins un **conflit** ou une **erreur** ; ou parcours / écriture du rapport incomplet |
-| `2` | (`undo` : journal introuvable ou invalide) arguments invalides, source ou destination invalide, outil de compression manquant, chemin de rapport ou de journal refusé |
+| `2` | (`undo` / `clean` : journal introuvable ou invalide) arguments invalides, source ou destination invalide, outil de compression manquant, chemin de rapport ou de journal refusé |
 
 Exemple d'usage dans un script :
 
@@ -641,6 +671,7 @@ sort-files --otherwise Divers ~/Source ~/Destination
 - **Pas d'écrasement.** La cible est réservée par création exclusive (`create_new`) avant le déplacement. Si elle existe déjà, ou apparaît entre-temps, c'est un **conflit** et la source reste en place ; avec `--on-conflict rename`, le fichier prend à la place un suffixe libre, sans jamais remplacer l'existant.
 - **Journal jamais écrasé, écrit opération par opération.** Voir [§8.5](#85-journal-dexécution).
 - **Annulation prudente.** `undo` ne touche jamais un fichier absent ou modifié (contrôle d'empreinte), n'écrase jamais une source existante et ne supprime rien, sauf un fichier converti (`--keep-originals`) vérifié par empreinte, original intact. Voir [§8.6](#86-annuler-un-tri-sort-files-undo).
+- **Nettoyage prudent.** `clean` ne supprime un original que si le fichier converti et l'original ont encore leur empreinte journalisée ; sans converti valide, l'original n'est jamais touché. Voir [§8.7](#87-supprimer-les-originaux-conservés-sort-files-clean).
 - **Pas de suppression sans cible valide.** Avec `--compress`, l'original n'est supprimé qu'après écriture complète du fichier converti, non vide et plus petit.
 - **Lecture en échec = pas de déplacement.**
 - **Suppression de dossiers.** Seuls les dossiers vidés par le tri sont supprimés, avec `remove_dir` (refuse tout dossier non vide) ; jamais `SOURCE`, jamais de contenu.

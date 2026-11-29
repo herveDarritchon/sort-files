@@ -40,6 +40,7 @@ mais `sort-files undo` peut retirer les fichiers convertis. Sans elle, une conve
 --report FICHIER écrit un rapport JSON (totaux, destinations, types, erreurs) ;
 le fichier ne doit pas exister et ne doit pas se trouver dans SOURCE.
 L'ancienne syntaxe [options] SOURCE DESTINATION reste acceptée.
+`sort-files clean [JOURNAL] [-n]` supprime ensuite les originaux conservés par --keep-originals.
 `sort-files undo [JOURNAL] [-n]` annule une exécution à partir de son journal
 (voir `sort-files undo --help`) ; pour trier un dossier nommé « undo », écrire --source undo.
 
@@ -193,6 +194,49 @@ pub struct UndoConfig {
 /// `args[0]` = programme, puis les arguments qui suivent `undo`.
 pub fn parse_undo(args: &[String]) -> Result<UndoConfig, clap::Error> {
     let cli = UndoCli::try_parse_from(args)?;
+    Ok(UndoConfig {
+        journal: cli.journal,
+        dry_run: cli.dry_run,
+        format: cli.format,
+        quiet: cli.quiet,
+    })
+}
+
+/// `sort-files clean` : supprime les originaux conservés par `--keep-originals`.
+#[derive(Parser)]
+#[command(
+    name = "sort-files clean",
+    about = "Supprime les originaux conservés par --compress --keep-originals, \
+une fois la version convertie validée. Un original n'est supprimé que si le fichier converti \
+et l'original ont toujours l'empreinte journalisée.",
+    override_usage = "sort-files clean [JOURNAL] [options]",
+    styles = STYLES,
+    disable_help_flag = true
+)]
+struct CleanCli {
+    /// Afficher cette aide
+    #[arg(short = 'h', long, action = ArgAction::Help)]
+    help: Option<bool>,
+    /// Journal à nettoyer (défaut : le plus récent du dossier d'état)
+    #[arg(value_name = "JOURNAL", value_parser = text)]
+    journal: Option<String>,
+    /// Simuler sans rien supprimer
+    #[arg(short = 'n', long)]
+    dry_run: bool,
+    /// Format des lignes : text (défaut) ou json (une ligne par fichier)
+    #[arg(long, value_enum, default_value_t = Format::Text)]
+    format: Format,
+    /// N'afficher que le bilan et les problèmes
+    #[arg(long)]
+    quiet: bool,
+}
+
+/// Mêmes options que `undo`.
+pub type CleanConfig = UndoConfig;
+
+/// `args[0]` = programme, puis les arguments qui suivent `clean`.
+pub fn parse_clean(args: &[String]) -> Result<CleanConfig, clap::Error> {
+    let cli = CleanCli::try_parse_from(args)?;
     Ok(UndoConfig {
         journal: cli.journal,
         dry_run: cli.dry_run,
@@ -492,6 +536,21 @@ mod tests {
         assert!(c.dry_run && c.format == Format::Json);
         assert!(parse_undo(&a(&["a", "b"])).is_err());
         assert!(parse_undo(&a(&["--bogus"])).is_err());
+    }
+
+    #[test]
+    fn clean_parsing() {
+        let a = |v: &[&str]| -> Vec<String> {
+            std::iter::once("sort-files")
+                .chain(v.iter().copied())
+                .map(String::from)
+                .collect()
+        };
+        let c = parse_clean(&a(&["j.jsonl", "-n"])).unwrap();
+        assert_eq!(c.journal.as_deref(), Some("j.jsonl"));
+        assert!(c.dry_run);
+        assert!(parse_clean(&a(&[])).unwrap().journal.is_none());
+        assert!(parse_clean(&a(&["a", "b"])).is_err());
     }
 
     #[test]
