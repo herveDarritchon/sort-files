@@ -1,6 +1,6 @@
 //! Classement et déplacement des fichiers (port de `process_file`).
 
-use crate::cli::{Config, Format, Kind};
+use crate::cli::{Config, Format, Kind, OnConflict};
 use crate::convert::{self, Media};
 use crate::matcher::FileMatch;
 use crate::output::{Action, Applied, Event, Output};
@@ -9,6 +9,7 @@ use crate::scan;
 use crate::ui;
 use regex::bytes::Regex;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io;
@@ -73,6 +74,8 @@ pub struct Stats {
     pub unmatched: usize,
     /// Éléments écartés par `--exclude` / `.sortignore`.
     pub excluded: usize,
+    /// Fichiers déplacés sous un nom suffixé (`--on-conflict rename`).
+    pub renamed: usize,
     pub read_errors: usize,
     pub converted: usize,
     pub kept_original: usize,
@@ -94,6 +97,7 @@ pub struct Stats {
     pub dests: Vec<Dest>,
     pub conflict_details: Vec<Diag>,
     pub error_details: Vec<Diag>,
+    pub renamed_details: Vec<Diag>,
 }
 
 impl Stats {
@@ -307,6 +311,7 @@ impl<'a> Engine<'a> {
                 target: None,
                 rule: None,
                 note: None,
+                renamed: false,
             });
             self.stats.unmatched += 1;
             *self
@@ -331,10 +336,11 @@ impl<'a> Engine<'a> {
         } else {
             None
         };
-        let target = match media {
-            Some(m) => target_dir.join(convert::target_name(Path::new(name), m)),
-            None => target_dir.join(name),
+        let base_name: OsString = match media {
+            Some(m) => convert::target_name(Path::new(name), m).into_os_string(),
+            None => name.to_os_string(),
         };
+        let mut target = target_dir.join(&base_name);
 
         if let Err(blocked) = check_directory_path(&target_dir) {
             let reason = format!(
@@ -345,7 +351,21 @@ impl<'a> Engine<'a> {
             self.record(Outcome::Error, idx);
             return;
         }
-        if fs::symlink_metadata(&target).is_ok() {
+        if self.rename_on_conflict() {
+            match self.free_target(&target_dir, &base_name) {
+                Some(free) => target = free,
+                None => {
+                    self.diagnostic(
+                        false,
+                        path,
+                        Some(&target),
+                        "Aucun suffixe libre trouvé pour renommer la cible.",
+                    );
+                    self.record(Outcome::Error, idx);
+                    return;
+                }
+            }
+        } else if fs::symlink_metadata(&target).is_ok() {
             self.diagnostic(
                 true,
                 path,
@@ -373,12 +393,14 @@ impl<'a> Engine<'a> {
                 return;
             }
             self.planned.push((target.clone(), path.to_path_buf()));
+            let renamed = self.note_renamed(path, &target, &base_name);
             self.out.emit(&Event {
                 action: Action::DryRun,
                 source: path,
                 target: Some(&target),
                 rule: self.cur_rule.as_ref(),
                 note: media.is_some().then(|| "(converti)".to_string()),
+                renamed,
             });
             self.record(Outcome::Moved, idx);
             let (ext, size) = (self.cur_ext.clone(), self.cur_size);
@@ -403,14 +425,28 @@ impl<'a> Engine<'a> {
         }
         if let Some(m) = media {
             if self
-                .convert_and_commit(path, &target, &target_dir, m, idx)
+                .convert_and_commit(path, &target, &base_name, m, idx)
                 .is_some()
             {
                 return;
             }
             // Résultat plus gros : repli sur déplacement normal.
-            let orig = target_dir.join(name);
-            if fs::symlink_metadata(&orig).is_ok() {
+            let mut orig = target_dir.join(name);
+            if self.rename_on_conflict() {
+                match self.free_target(&target_dir, name) {
+                    Some(free) => orig = free,
+                    None => {
+                        self.diagnostic(
+                            false,
+                            path,
+                            Some(&orig),
+                            "Aucun suffixe libre trouvé pour renommer la cible.",
+                        );
+                        self.record(Outcome::Error, idx);
+                        return;
+                    }
+                }
+            } else if fs::symlink_metadata(&orig).is_ok() {
                 self.diagnostic(
                     true,
                     path,
@@ -420,9 +456,9 @@ impl<'a> Engine<'a> {
                 self.record(Outcome::Conflict, idx);
                 return;
             }
-            return self.finish_move(path, &orig, idx, true);
+            return self.finish_move(path, &orig, name, idx, true);
         }
-        self.finish_move(path, &target, idx, false);
+        self.finish_move(path, &target, name, idx, false);
     }
 
     /// Some(()) = traité (converti ou erreur) ; None = résultat plus gros, à déplacer tel quel.
@@ -430,7 +466,7 @@ impl<'a> Engine<'a> {
         &mut self,
         path: &Path,
         target: &Path,
-        target_dir: &Path,
+        base_name: &OsStr,
         media: Media,
         idx: Option<usize>,
     ) -> Option<()> {
@@ -439,6 +475,7 @@ impl<'a> Engine<'a> {
             path.file_name().unwrap_or_default().to_string_lossy(),
             target.extension().and_then(|e| e.to_str()).unwrap_or("tmp")
         );
+        let target_dir = target.parent().unwrap_or(Path::new("."));
         let tmp = target_dir.join(tmp_name);
         let _ = fs::remove_file(&tmp);
         if let Err(e) = convert::convert(path, &tmp, media) {
@@ -465,8 +502,9 @@ impl<'a> Engine<'a> {
             let _ = fs::remove_file(&tmp);
             return None;
         }
-        match move_no_clobber(&tmp, target) {
-            Ok(()) => {
+        match self.move_resolving(&tmp, target, base_name) {
+            Ok(target) => {
+                let target = target.as_path();
                 if let Err(e) = fs::remove_file(path) {
                     self.diagnostic(
                         false,
@@ -478,12 +516,14 @@ impl<'a> Engine<'a> {
                     return Some(());
                 }
                 let pct = 100 - tmp_len * 100 / src_len.max(1);
+                let renamed = self.note_renamed(path, target, base_name);
                 self.out.emit(&Event {
                     action: Action::Converted,
                     source: path,
                     target: Some(target),
                     rule: self.cur_rule.as_ref(),
                     note: Some(format!("(-{pct}%)")),
+                    renamed,
                 });
                 self.record(Outcome::Moved, idx);
                 self.mark_emptied(path);
@@ -510,15 +550,25 @@ impl<'a> Engine<'a> {
         Some(())
     }
 
-    fn finish_move(&mut self, path: &Path, target: &Path, idx: Option<usize>, kept: bool) {
-        match move_no_clobber(path, target) {
-            Ok(()) => {
+    fn finish_move(
+        &mut self,
+        path: &Path,
+        target: &Path,
+        base_name: &OsStr,
+        idx: Option<usize>,
+        kept: bool,
+    ) {
+        match self.move_resolving(path, target, base_name) {
+            Ok(target) => {
+                let target = target.as_path();
+                let renamed = self.note_renamed(path, target, base_name);
                 self.out.emit(&Event {
                     action: Action::Moved,
                     source: path,
                     target: Some(target),
                     rule: self.cur_rule.as_ref(),
                     note: None,
+                    renamed,
                 });
                 self.record(Outcome::Moved, idx);
                 self.mark_emptied(path);
@@ -541,6 +591,79 @@ impl<'a> Engine<'a> {
             }
         }
     }
+
+    fn rename_on_conflict(&self) -> bool {
+        self.cfg.on_conflict == OnConflict::Rename
+    }
+
+    /// Premier candidat libre : `name`, puis `name-1`, `name-2`… (extension conservée).
+    /// En simulation, écarte aussi les cibles déjà prévues.
+    fn free_target(&self, dir: &Path, name: &OsStr) -> Option<PathBuf> {
+        (0..=MAX_SUFFIX)
+            .map(|n| dir.join(suffixed(name, n)))
+            .find(|cand| {
+                fs::symlink_metadata(cand).is_err()
+                    && !(self.cfg.dry_run
+                        && self
+                            .planned
+                            .iter()
+                            .any(|(p, _)| cand.starts_with(p) || p.starts_with(cand)))
+            })
+    }
+
+    /// Déplace sans écraser ; en `rename`, une cible apparue entre-temps
+    /// fait passer au suffixe suivant. Retourne la cible réellement écrite.
+    fn move_resolving(&self, from: &Path, target: &Path, base_name: &OsStr) -> io::Result<PathBuf> {
+        let exists = |e: &io::Error| e.kind() == io::ErrorKind::AlreadyExists;
+        match move_no_clobber(from, target) {
+            Ok(()) => Ok(target.to_path_buf()),
+            Err(e) if exists(&e) && self.rename_on_conflict() => {
+                let dir = target.parent().unwrap_or(Path::new("."));
+                for n in 1..=MAX_SUFFIX {
+                    let cand = dir.join(suffixed(base_name, n));
+                    match move_no_clobber(from, &cand) {
+                        Ok(()) => return Ok(cand),
+                        Err(e) if exists(&e) => continue,
+                        Err(e) => return Err(e),
+                    }
+                }
+                Err(e)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Compte le fichier comme renommé si le nom final diffère du nom visé.
+    fn note_renamed(&mut self, path: &Path, target: &Path, base_name: &OsStr) -> bool {
+        if target.file_name() == Some(base_name) {
+            return false;
+        }
+        self.stats.renamed += 1;
+        self.stats.renamed_details.push(Diag {
+            source: path.display().to_string(),
+            target: Some(target.display().to_string()),
+            cause: "renommé (la cible existait déjà)".to_string(),
+        });
+        true
+    }
+}
+
+/// Suffixe maximal essayé avant d'abandonner.
+const MAX_SUFFIX: usize = 10_000;
+
+/// `suffixed("a.txt", 2)` = `a-2.txt` ; `n == 0` rend le nom inchangé.
+fn suffixed(name: &OsStr, n: usize) -> OsString {
+    if n == 0 {
+        return name.to_os_string();
+    }
+    let p = Path::new(name);
+    let mut out = p.file_stem().unwrap_or(name).to_os_string();
+    out.push(format!("-{n}"));
+    if let Some(ext) = p.extension() {
+        out.push(".");
+        out.push(ext);
+    }
+    out
 }
 
 /// Déplace sans jamais écraser : réserve la cible (`create_new`), puis
@@ -650,10 +773,21 @@ pub fn run(
         } else {
             String::new()
         };
+        let renamed = if st.renamed > 0 {
+            format!(", {} renommés", st.renamed)
+        } else {
+            String::new()
+        };
         println!(
-            "\nBilan : {} {label}, {} non classés, {} conflits, {} erreurs{excluded}.",
+            "\nBilan : {} {label}, {} non classés, {} conflits, {} erreurs{excluded}{renamed}.",
             st.moved, st.unmatched, st.skipped, st.errors
         );
+        if st.renamed > 0 {
+            println!("Fichiers renommés ({}) :", st.renamed);
+            for d in &st.renamed_details {
+                println!("  {} -> {}", d.source, d.target.as_deref().unwrap_or("?"));
+            }
+        }
         if !dashboard {
             ui::print_text_summary(st);
         }
@@ -713,6 +847,16 @@ fn print_details(st: &Stats) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suffixed_names() {
+        let s = |n: &str, k| suffixed(OsStr::new(n), k).to_string_lossy().into_owned();
+        assert_eq!(s("a.txt", 0), "a.txt");
+        assert_eq!(s("a.txt", 2), "a-2.txt");
+        assert_eq!(s("a", 1), "a-1");
+        assert_eq!(s(".env", 1), ".env-1");
+        assert_eq!(s("a.tar.gz", 1), "a.tar-1.gz");
+    }
 
     #[test]
     fn prune_only_emptied_chain() {

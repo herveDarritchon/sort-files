@@ -132,6 +132,9 @@ struct Cli {
     /// Exclure du tri les chemins (relatifs à SOURCE) correspondant à REGEXP ; répétable
     #[arg(long, value_name = "REGEXP", action = ArgAction::Append, value_parser = text)]
     exclude: Vec<String>,
+    /// Si la cible existe : skip (source conservée, défaut) ou rename (suffixe -1, -2…)
+    #[arg(long, value_enum, default_value_t = OnConflict::Skip)]
+    on_conflict: OnConflict,
     /// Générer le script de complétion pour un shell
     #[arg(long, value_name = "SHELL")]
     completions: Option<Shell>,
@@ -144,6 +147,12 @@ struct Cli {
 pub enum Format {
     Text,
     Json,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, clap::ValueEnum)]
+pub enum OnConflict {
+    Skip,
+    Rename,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -184,6 +193,7 @@ pub struct Config {
     pub quiet: bool,
     pub format: Format,
     pub exclude: Vec<String>,
+    pub on_conflict: OnConflict,
 }
 
 pub enum Parsed {
@@ -280,6 +290,7 @@ pub fn parse_from(args: &[String]) -> Result<Parsed, clap::Error> {
         quiet: cli.quiet,
         format: cli.format,
         exclude: cli.exclude,
+        on_conflict: cli.on_conflict,
     })))
 }
 
@@ -391,6 +402,17 @@ mod tests {
         let c = cfg(&[&base[..], &["--exclude", "^a$", "--exclude", r"\.tmp$"]].concat());
         assert_eq!(c.exclude, ["^a$", r"\.tmp$"]);
         assert!(p(&[&base[..], &["--exclude", "("]].concat()).is_err());
+    }
+
+    #[test]
+    fn on_conflict_option() {
+        let base = ["-s", "s", "--otherwise", "o"];
+        assert_eq!(cfg(&base).on_conflict, OnConflict::Skip);
+        let c = cfg(&[&base[..], &["--on-conflict", "rename"]].concat());
+        assert_eq!(c.on_conflict, OnConflict::Rename);
+        let c = cfg(&[&base[..], &["--on-conflict", "skip"]].concat());
+        assert_eq!(c.on_conflict, OnConflict::Skip);
+        assert!(p(&[&base[..], &["--on-conflict", "overwrite"]].concat()).is_err());
     }
 
     #[test]

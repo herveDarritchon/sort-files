@@ -204,6 +204,18 @@ Ce qui est ignoré :
 sort-files -s ~/Downloads -r facture Factures --exclude '^archives$' --exclude '\.tmp$'
 ```
 
+<a id="conflits"></a>
+**Conflits** : `--on-conflict skip|rename` choisit le comportement quand la cible existe déjà.
+
+- `skip` (défaut) : la source reste en place et un **conflit** est signalé (code de sortie 1).
+- `rename` : le fichier est déplacé sous le **premier nom libre** `nom-1.ext`, `nom-2.ext`… (suffixe inséré avant la dernière extension : `a.tar.gz` devient `a.tar-1.gz`). Un fichier existant n'est jamais remplacé, et ce n'est pas un conflit : le code de sortie reste 0.
+- Fonctionne avec `--dry-run` (la cible renommée prévue est affichée), `--flat` (les doublons de nom issus de sous-dossiers différents sont tous conservés) et `--compress` (le suffixe s'applique au nom converti : `photo-1.webp`).
+- Les fichiers renommés sont suffixés de `(renommé)` sur leur ligne d'action, comptés au bilan (`, N renommés`, seulement si N > 0) et listés ; `--report` contient `totaux.renommes` et le tableau `renommes`. En `--format json`, la ligne d'action porte `"renomme": true` (clé absente sinon).
+
+```sh
+sort-files -s ~/Downloads -r facture Factures --flat --on-conflict rename
+```
+
 **Dossiers vidés** : après un déplacement réel, les dossiers d'origine que le tri a **vidés** sont supprimés (avec leurs parents devenus vides), `SOURCE` exclue. Un dossier qui contient encore quelque chose (fichier non classé, conflit, erreur, fichier caché) est conservé, de même qu'un dossier qui était déjà vide avant l'exécution. Seul `remove_dir` est utilisé : aucun contenu n'est jamais supprimé par cette étape. Rien n'est supprimé en `--dry-run`.
 
 ---
@@ -223,6 +235,7 @@ sort-files -s ~/Downloads -r facture Factures --exclude '^archives$' --exclude '
 | `-v, -vv` | | Verbosité : `-v` ajoute la règle appliquée, `-vv` ajoute la portée de recherche et le motif de non-classement. Voir [§8.4](#84-niveaux-de-verbosité-et-format-json). |
 | `--quiet` | | N'affiche que le bilan et les erreurs/conflits. Incompatible avec `-v`. Distinct de `-q`. |
 | `--format` | `text`\|`json` | Format des lignes d'action (défaut `text`). `json` : une ligne JSON par action. Incompatible avec `-p`. |
+| `--on-conflict` | `skip` \| `rename` | Si la cible existe : `skip` (défaut) conserve la source et signale un conflit ; `rename` ajoute le premier suffixe libre `-1`, `-2`… Voir [§3](#conflits). |
 | `--exclude` | `REGEXP` | Exclut du tri les fichiers/dossiers dont le chemin relatif à `SOURCE` correspond. Répétable. Voir [§3](#exclusions). |
 | `-p, --dashboard` | | Progression et bilan par destination, sans log par fichier. |
 | `--name-only` | | Cherche uniquement dans le nom. Incompatible avec `--content-only`. |
@@ -415,7 +428,7 @@ Contenu :
   "compression": true,
   "duree_s": 12.4,
   "debit_fichiers_par_s": 84.2,
-  "totaux": { "analyses": 1044, "deplaces": 980, "non_classes": 60, "exclus": 0, "conflits": 2, "erreurs": 2,
+  "totaux": { "analyses": 1044, "deplaces": 980, "non_classes": 60, "exclus": 0, "renommes": 0, "conflits": 2, "erreurs": 2,
               "octets_source": 0, "octets_finaux": 0, "convertis": 0,
               "conserves_tels_quels": 0, "octets_economises": 0, "dossiers_supprimes": 0 },
   "destinations": [ { "dossier": "Factures", "deplaces": 54, "octets_source": 0, "octets_finaux": 0, "...": "..." } ],
@@ -423,7 +436,8 @@ Contenu :
   "non_classes_par_type": [ { "extension": "xyz", "fichiers": 3 } ],
   "meilleurs_gains": [ { "fichier": "/chemin/s.wav", "avant": 264678, "apres": 79601 } ],
   "conflits": [ { "source": "...", "cible": "...", "cause": "..." } ],
-  "erreurs":  [ { "source": "...", "cible": null, "cause": "..." } ]
+  "erreurs":  [ { "source": "...", "cible": null, "cause": "..." } ],
+  "renommes": [ { "source": "...", "cible": "..." } ]
 }
 ```
 
@@ -478,7 +492,7 @@ sort-files -s ~/Downloads -r facture Factures --format json | jq -r 'select(.act
 
 | Code | Signification |
 |---|---|
-| `0` | tout s'est bien passé (les non classés ne sont **pas** une erreur) |
+| `0` | tout s'est bien passé (les non classés et les fichiers renommés par `--on-conflict rename` ne sont **pas** une erreur) |
 | `1` | au moins un **conflit** ou une **erreur** ; ou parcours / écriture du rapport incomplet |
 | `2` | arguments invalides, source ou destination invalide, outil de compression manquant, chemin de rapport refusé |
 
@@ -558,7 +572,7 @@ sort-files --otherwise Divers ~/Source ~/Destination
 
 ## 11. Sécurité et garanties
 
-- **Pas d'écrasement.** La cible est réservée par création exclusive (`create_new`) avant le déplacement. Si elle existe déjà, ou apparaît entre-temps, c'est un **conflit** et la source reste en place.
+- **Pas d'écrasement.** La cible est réservée par création exclusive (`create_new`) avant le déplacement. Si elle existe déjà, ou apparaît entre-temps, c'est un **conflit** et la source reste en place ; avec `--on-conflict rename`, le fichier prend à la place un suffixe libre, sans jamais remplacer l'existant.
 - **Pas de suppression sans cible valide.** Avec `--compress`, l'original n'est supprimé qu'après écriture complète du fichier converti, non vide et plus petit.
 - **Lecture en échec = pas de déplacement.**
 - **Suppression de dossiers.** Seuls les dossiers vidés par le tri sont supprimés, avec `remove_dir` (refuse tout dossier non vide) ; jamais `SOURCE`, jamais de contenu.
@@ -583,7 +597,7 @@ Recommandation : lancer `-n` d'abord et garder une sauvegarde pour les opératio
 | `--compress nécessite cwebp …` / `… ffmpeg …` | installer l'outil ([§1.1](#11-prérequis)). |
 | `Unknown encoder 'libopus'` dans une erreur | `ffmpeg` sans libopus : utiliser une build qui l'inclut (Homebrew et la plupart des distributions l'incluent). |
 | `Expression régulière invalide « … »` | motif mal formé (parenthèse non fermée, `*` initial…) : corriger ou échapper le caractère (`\(`, `\.`). |
-| `La cible existe déjà … source conservée.` | conflit : renommer l'un des fichiers, ou ne pas utiliser `--flat`. |
+| `La cible existe déjà … source conservée.` | conflit : renommer l'un des fichiers, ne pas utiliser `--flat`, ou utiliser `--on-conflict rename`. |
 | `Le fichier de rapport existe déjà` | choisir un nouveau nom pour `--report` ou supprimer l'ancien. |
 | `Le fichier de rapport ne doit pas être dans SOURCE.` | écrire le rapport hors de `SOURCE`. |
 | `Dossier cible bloqué (fichier ou lien symbolique)` | un chemin de destination traverse un fichier ou un lien. Corriger le chemin. |

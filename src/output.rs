@@ -27,6 +27,8 @@ pub struct Event<'a> {
     pub rule: Option<&'a Applied>,
     /// Précision de la sortie texte, ex. `(-42%)`.
     pub note: Option<String>,
+    /// La cible a reçu un suffixe (`--on-conflict rename`).
+    pub renamed: bool,
 }
 
 pub struct Output {
@@ -85,6 +87,9 @@ impl Output {
             line.push(' ');
             line.push_str(n);
         }
+        if ev.renamed {
+            line.push_str(" (renommé)");
+        }
         if self.verbosity >= 1
             && let Some(rule) = ev.rule
         {
@@ -142,14 +147,17 @@ fn json_line(ev: &Event) -> String {
         Some(Applied::Otherwise) => json!({ "type": "otherwise" }),
         None => Value::Null,
     };
-    json!({
+    let mut line = json!({
         "action": action,
         "source": ev.source.display().to_string(),
         "cible": ev.target.map(|t| t.display().to_string()),
         "regle": regle,
         "resultat": resultat,
-    })
-    .to_string()
+    });
+    if ev.renamed {
+        line["renomme"] = Value::Bool(true);
+    }
+    line.to_string()
 }
 
 #[cfg(test)]
@@ -182,6 +190,7 @@ mod tests {
             target: Some(t),
             rule: Some(r),
             note: None,
+            renamed: false,
         }
     }
 
@@ -206,6 +215,24 @@ mod tests {
     }
 
     #[test]
+    fn renamed_flag_in_text_and_json() {
+        let (s, t, r) = (PathBuf::from("/s/a"), PathBuf::from("/d/a-1"), rule());
+        let mut ev = moved(&s, &t, &r);
+        ev.renamed = true;
+        assert_eq!(
+            out(Format::Text, 0, false).render(&ev).unwrap(),
+            "[DEPLACE] /s/a -> /d/a-1 (renommé)"
+        );
+        let v: Value =
+            serde_json::from_str(&out(Format::Json, 0, false).render(&ev).unwrap()).unwrap();
+        assert_eq!(v["renomme"], true);
+        ev.renamed = false;
+        let v: Value =
+            serde_json::from_str(&out(Format::Json, 0, false).render(&ev).unwrap()).unwrap();
+        assert!(v.get("renomme").is_none());
+    }
+
+    #[test]
     fn quiet_and_hidden_unmatched_suppress_lines() {
         let (s, t, r) = (PathBuf::from("/s/a"), PathBuf::from("/d/a"), rule());
         assert!(
@@ -219,6 +246,7 @@ mod tests {
             target: None,
             rule: None,
             note: None,
+            renamed: false,
         };
         let mut o = out(Format::Text, 2, false);
         assert!(
@@ -253,6 +281,7 @@ mod tests {
             target: None,
             rule: None,
             note: None,
+            renamed: false,
         };
         let v: Value =
             serde_json::from_str(&out(Format::Json, 0, false).render(&un).unwrap()).unwrap();
