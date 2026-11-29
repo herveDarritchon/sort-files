@@ -2,7 +2,7 @@
 
 use crate::cli::{Config, Format, Kind, OnConflict};
 use crate::convert::{self, Media};
-use crate::journal::{self, Journal, Operation};
+use crate::journal::{self, Backup, Journal, Operation};
 use crate::matcher::FileMatch;
 use crate::output::{Action, Applied, Event, Output};
 use crate::paths::{check_directory_path, move_no_clobber};
@@ -15,7 +15,7 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 pub struct ResolvedRule {
     pub pattern: String,
@@ -101,6 +101,9 @@ pub struct Stats {
     pub conflict_details: Vec<Diag>,
     pub error_details: Vec<Diag>,
     pub renamed_details: Vec<Diag>,
+    /// Cibles plus anciennes remplacées (`overwrite-older`) ; `cause` = sauvegarde.
+    pub replaced: usize,
+    pub replaced_details: Vec<Diag>,
 }
 
 impl Stats {
@@ -194,6 +197,22 @@ pub struct Engine<'a> {
     /// Journal d'exécution (`None` en simulation).
     journal: Option<Journal>,
     journal_failed: bool,
+    /// Numéro de la prochaine sauvegarde dans `<journal>.backups/`.
+    backup_seq: usize,
+}
+
+/// Échec de la préparation d'un remplacement.
+enum ReplaceErr {
+    /// La cible n'est pas remplaçable : traiter comme un conflit.
+    Conflict,
+    Io(io::Error),
+}
+
+/// Précisions journalisées d'une opération réussie.
+struct OpFlags {
+    renamed: bool,
+    original_kept: bool,
+    backup: Option<Backup>,
 }
 
 impl<'a> Engine<'a> {
@@ -229,6 +248,7 @@ impl<'a> Engine<'a> {
             cur_rule: None,
             journal: None,
             journal_failed: false,
+            backup_seq: 0,
         }
     }
 
@@ -239,9 +259,8 @@ impl<'a> Engine<'a> {
         converted: bool,
         path: &Path,
         target: &Path,
-        renamed: bool,
         src_hash: Option<(String, u64)>,
-        original_kept: bool,
+        flags: OpFlags,
     ) {
         if self.journal.is_none() {
             return;
@@ -265,8 +284,9 @@ impl<'a> Engine<'a> {
                     size_target,
                     hash_source,
                     hash_target,
-                    renamed,
-                    original_kept,
+                    renamed: flags.renamed,
+                    original_kept: flags.original_kept,
+                    replaced: flags.backup.as_ref(),
                 })
             }),
             Err(e) => Some(Err(e)),
@@ -370,6 +390,7 @@ impl<'a> Engine<'a> {
                 rule: None,
                 note: None,
                 renamed: false,
+                replaced: false,
             });
             self.stats.unmatched += 1;
             *self
@@ -399,6 +420,7 @@ impl<'a> Engine<'a> {
             None => name.to_os_string(),
         };
         let mut target = target_dir.join(&base_name);
+        let mut will_replace = false;
 
         if let Err(blocked) = check_directory_path(&target_dir) {
             let reason = format!(
@@ -424,14 +446,13 @@ impl<'a> Engine<'a> {
                 }
             }
         } else if fs::symlink_metadata(&target).is_ok() {
-            self.diagnostic(
-                true,
-                path,
-                Some(&target),
-                "La cible existe déjà (fichier, dossier ou lien) ; source conservée.",
-            );
-            self.record(Outcome::Conflict, idx);
-            return;
+            if self.overwrite_older() && self.target_is_older(path, &target) {
+                will_replace = true;
+            } else {
+                self.diagnostic(true, path, Some(&target), &self.exists_reason());
+                self.record(Outcome::Conflict, idx);
+                return;
+            }
         }
 
         if self.cfg.dry_run {
@@ -452,6 +473,9 @@ impl<'a> Engine<'a> {
             }
             self.planned.push((target.clone(), path.to_path_buf()));
             let renamed = self.note_renamed(path, &target, &base_name);
+            if will_replace {
+                self.push_replaced(path, &target, String::new());
+            }
             self.out.emit(&Event {
                 action: Action::DryRun,
                 source: path,
@@ -465,6 +489,7 @@ impl<'a> Engine<'a> {
                     }
                 }),
                 renamed,
+                replaced: will_replace,
             });
             self.record(Outcome::Moved, idx);
             let (ext, size) = (self.cur_ext.clone(), self.cur_size);
@@ -510,13 +535,10 @@ impl<'a> Engine<'a> {
                         return;
                     }
                 }
-            } else if fs::symlink_metadata(&orig).is_ok() {
-                self.diagnostic(
-                    true,
-                    path,
-                    Some(&orig),
-                    "La cible existe déjà (fichier, dossier ou lien) ; source conservée.",
-                );
+            } else if fs::symlink_metadata(&orig).is_ok()
+                && !(self.overwrite_older() && self.target_is_older(path, &orig))
+            {
+                self.diagnostic(true, path, Some(&orig), &self.exists_reason());
                 self.record(Outcome::Conflict, idx);
                 return;
             }
@@ -566,9 +588,19 @@ impl<'a> Engine<'a> {
             let _ = fs::remove_file(&tmp);
             return None;
         }
+        let backup = match self.backup_existing(path, target) {
+            Ok(b) => b,
+            Err(err) => {
+                let _ = fs::remove_file(&tmp);
+                let outcome = self.report_replace_failure(err, path, target);
+                self.record(outcome, idx);
+                return Some(());
+            }
+        };
         match self.move_resolving(&tmp, target, base_name) {
             Ok(target) => {
                 let target = target.as_path();
+                let replaced = self.note_replaced(path, target, backup.as_ref());
                 let src_hash = self
                     .journal
                     .is_some()
@@ -595,14 +627,12 @@ impl<'a> Engine<'a> {
                 let pct = 100 - tmp_len * 100 / src_len.max(1);
                 let renamed = self.note_renamed(path, target, base_name);
                 if src_hash.is_some() {
-                    self.journal_op(
-                        true,
-                        path,
-                        target,
+                    let flags = OpFlags {
                         renamed,
-                        src_hash,
-                        self.cfg.keep_originals,
-                    );
+                        original_kept: self.cfg.keep_originals,
+                        backup: backup.clone(),
+                    };
+                    self.journal_op(true, path, target, src_hash, flags);
                 }
                 self.out.emit(&Event {
                     action: Action::Converted,
@@ -615,6 +645,7 @@ impl<'a> Engine<'a> {
                         format!("(-{pct}%)")
                     }),
                     renamed,
+                    replaced,
                 });
                 self.record(Outcome::Moved, idx);
                 if !self.cfg.keep_originals {
@@ -626,6 +657,9 @@ impl<'a> Engine<'a> {
             }
             Err(e) => {
                 let _ = fs::remove_file(&tmp);
+                if let Some(b) = &backup {
+                    self.restore_backup(b, target);
+                }
                 if e.kind() == io::ErrorKind::AlreadyExists {
                     self.diagnostic(
                         true,
@@ -651,11 +685,25 @@ impl<'a> Engine<'a> {
         idx: Option<usize>,
         kept: bool,
     ) {
+        let backup = match self.backup_existing(path, target) {
+            Ok(b) => b,
+            Err(err) => {
+                let outcome = self.report_replace_failure(err, path, target);
+                self.record(outcome, idx);
+                return;
+            }
+        };
         match self.move_resolving(path, target, base_name) {
             Ok(target) => {
                 let target = target.as_path();
                 let renamed = self.note_renamed(path, target, base_name);
-                self.journal_op(false, path, target, renamed, None, false);
+                let replaced = self.note_replaced(path, target, backup.as_ref());
+                let flags = OpFlags {
+                    renamed,
+                    original_kept: false,
+                    backup: backup.clone(),
+                };
+                self.journal_op(false, path, target, None, flags);
                 self.out.emit(&Event {
                     action: Action::Moved,
                     source: path,
@@ -663,6 +711,7 @@ impl<'a> Engine<'a> {
                     rule: self.cur_rule.as_ref(),
                     note: None,
                     renamed,
+                    replaced,
                 });
                 self.record(Outcome::Moved, idx);
                 self.mark_emptied(path);
@@ -670,18 +719,117 @@ impl<'a> Engine<'a> {
                 self.stats
                     .add_done(idx, &ext, path, size, Some(size), false, kept);
             }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                self.diagnostic(
-                    true,
-                    path,
-                    Some(target),
-                    "La cible est apparue pendant le traitement ; source conservée.",
-                );
-                self.record(Outcome::Conflict, idx);
-            }
             Err(e) => {
-                self.diagnostic(false, path, Some(target), &format!("déplacement : {e}"));
-                self.record(Outcome::Error, idx);
+                if let Some(b) = &backup {
+                    self.restore_backup(b, target);
+                }
+                if e.kind() == io::ErrorKind::AlreadyExists {
+                    self.diagnostic(
+                        true,
+                        path,
+                        Some(target),
+                        "La cible est apparue pendant le traitement ; source conservée.",
+                    );
+                    self.record(Outcome::Conflict, idx);
+                } else {
+                    self.diagnostic(false, path, Some(target), &format!("déplacement : {e}"));
+                    self.record(Outcome::Error, idx);
+                }
+            }
+        }
+    }
+
+    fn overwrite_older(&self) -> bool {
+        self.cfg.on_conflict == OnConflict::OverwriteOlder
+    }
+
+    fn exists_reason(&self) -> String {
+        if self.overwrite_older() {
+            "La cible existe déjà et n'est pas un fichier plus ancien que la source ; source conservée."
+                .to_string()
+        } else {
+            "La cible existe déjà (fichier, dossier ou lien) ; source conservée.".to_string()
+        }
+    }
+
+    /// Cible ordinaire (ni lien ni dossier) strictement plus ancienne que la source.
+    fn target_is_older(&self, src: &Path, target: &Path) -> bool {
+        let (Ok(t), Ok(s)) = (fs::symlink_metadata(target), fs::metadata(src)) else {
+            return false;
+        };
+        t.file_type().is_file()
+            && matches!((t.modified(), s.modified()), (Ok(tm), Ok(sm)) if is_older(tm, sm))
+    }
+
+    /// `overwrite-older` : déplace l'ancienne cible vers `<journal>.backups/` pour
+    /// libérer le chemin. `Ok(None)` si rien à sauvegarder (cible absente ou autre mode).
+    fn backup_existing(&mut self, src: &Path, target: &Path) -> Result<Option<Backup>, ReplaceErr> {
+        if !self.overwrite_older() || fs::symlink_metadata(target).is_err() {
+            return Ok(None);
+        }
+        let Some(journal_path) = self.journal.as_ref().map(|j| j.path.clone()) else {
+            return Err(ReplaceErr::Conflict);
+        };
+        if !self.target_is_older(src, target) {
+            return Err(ReplaceErr::Conflict);
+        }
+        let io_err = ReplaceErr::Io;
+        let hash = journal::hash_file(target).map_err(io_err)?;
+        let size = fs::metadata(target).map(|m| m.len()).map_err(io_err)?;
+        let mut dir = journal_path.into_os_string();
+        dir.push(".backups");
+        let dir = PathBuf::from(dir);
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&dir)
+                .map_err(io_err)?;
+        }
+        let name = target.file_name().unwrap_or_default().to_string_lossy();
+        loop {
+            self.backup_seq += 1;
+            let dest = dir.join(format!("{:06}-{name}", self.backup_seq));
+            match move_no_clobber(target, &dest) {
+                Ok(()) => {
+                    return Ok(Some(Backup {
+                        path: dest,
+                        size,
+                        hash,
+                    }));
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(ReplaceErr::Io(e)),
+            }
+        }
+    }
+
+    /// Remet l'ancienne cible en place après un échec du remplacement.
+    fn restore_backup(&self, b: &Backup, target: &Path) {
+        if let Err(e) = move_no_clobber(&b.path, target) {
+            eprintln!(
+                "[ERREUR] Restauration de la cible impossible ({e}) ; sauvegarde conservée : {}",
+                b.path.display()
+            );
+        }
+    }
+
+    fn report_replace_failure(&mut self, err: ReplaceErr, src: &Path, target: &Path) -> Outcome {
+        match err {
+            ReplaceErr::Conflict => {
+                let reason = self.exists_reason();
+                self.diagnostic(true, src, Some(target), &reason);
+                Outcome::Conflict
+            }
+            ReplaceErr::Io(e) => {
+                self.diagnostic(
+                    false,
+                    src,
+                    Some(target),
+                    &format!("sauvegarde de la cible : {e}"),
+                );
+                Outcome::Error
             }
         }
     }
@@ -727,6 +875,24 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// Compte un remplacement effectif (`backup` présent) ; `true` si compté.
+    fn note_replaced(&mut self, path: &Path, target: &Path, backup: Option<&Backup>) -> bool {
+        let Some(b) = backup else {
+            return false;
+        };
+        self.push_replaced(path, target, b.path.display().to_string());
+        true
+    }
+
+    fn push_replaced(&mut self, path: &Path, target: &Path, backup: String) {
+        self.stats.replaced += 1;
+        self.stats.replaced_details.push(Diag {
+            source: path.display().to_string(),
+            target: Some(target.display().to_string()),
+            cause: backup,
+        });
+    }
+
     /// Compte le fichier comme renommé si le nom final diffère du nom visé.
     fn note_renamed(&mut self, path: &Path, target: &Path, base_name: &OsStr) -> bool {
         if target.file_name() == Some(base_name) {
@@ -740,6 +906,11 @@ impl<'a> Engine<'a> {
         });
         true
     }
+}
+
+/// Vrai si la cible est strictement plus ancienne que la source (égalité = non).
+fn is_older(target: SystemTime, source: SystemTime) -> bool {
+    target < source
 }
 
 /// Suffixe maximal essayé avant d'abandonner.
@@ -881,14 +1052,34 @@ pub fn run(
         } else {
             String::new()
         };
+        let replaced = if st.replaced > 0 {
+            format!(", {} remplacés", st.replaced)
+        } else {
+            String::new()
+        };
         println!(
-            "\nBilan : {} {label}, {} non classés, {} conflits, {} erreurs{excluded}{renamed}.",
+            "\nBilan : {} {label}, {} non classés, {} conflits, {} erreurs{excluded}{renamed}{replaced}.",
             st.moved, st.unmatched, st.skipped, st.errors
         );
         if st.renamed > 0 {
             println!("Fichiers renommés ({}) :", st.renamed);
             for d in &st.renamed_details {
                 println!("  {} -> {}", d.source, d.target.as_deref().unwrap_or("?"));
+            }
+        }
+        if st.replaced > 0 {
+            println!("Fichiers remplacés ({}) :", st.replaced);
+            for d in &st.replaced_details {
+                let backup = if d.cause.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (sauvegarde : {})", d.cause)
+                };
+                println!(
+                    "  {} -> {}{backup}",
+                    d.source,
+                    d.target.as_deref().unwrap_or("?")
+                );
             }
         }
         if !dashboard {
@@ -905,7 +1096,7 @@ pub fn run(
     };
     if let Some(j) = engine.journal.as_mut() {
         let totals = serde_json::json!({
-            "deplaces": st.moved, "renommes": st.renamed, "convertis": st.converted,
+            "deplaces": st.moved, "renommes": st.renamed, "remplaces": st.replaced, "convertis": st.converted,
             "conflits": st.skipped, "erreurs": st.errors, "non_classes": st.unmatched,
         });
         match j.finish(totals) {

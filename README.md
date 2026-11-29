@@ -205,11 +205,12 @@ sort-files -s ~/Downloads -r facture Factures --exclude '^archives$' --exclude '
 ```
 
 <a id="conflits"></a>
-**Conflits** : `--on-conflict skip|rename` choisit le comportement quand la cible existe déjà.
+**Conflits** : `--on-conflict skip|rename|overwrite-older` choisit le comportement quand la cible existe déjà.
 
 - `skip` (défaut) : la source reste en place et un **conflit** est signalé (code de sortie 1).
 - `rename` : le fichier est déplacé sous le **premier nom libre** `nom-1.ext`, `nom-2.ext`… (suffixe inséré avant la dernière extension : `a.tar.gz` devient `a.tar-1.gz`). Un fichier existant n'est jamais remplacé, et ce n'est pas un conflit : le code de sortie reste 0.
 - Fonctionne avec `--dry-run` (la cible renommée prévue est affichée), `--flat` (les doublons de nom issus de sous-dossiers différents sont tous conservés) et `--compress` (le suffixe s'applique au nom converti : `photo-1.webp`).
+- **`overwrite-older`** : si la cible est un fichier ordinaire **strictement plus ancien** (date de modification) que la source, il est **déplacé dans `<journal>.backups/`** (fichier `NNNNNN-nom`, dossier en mode `0700`, à côté du journal) puis remplacé. Une cible plus récente, de **même date**, un dossier ou un lien : comportement `skip` (conflit, source conservée). La comparaison est stricte et sensible à la granularité des dates du système de fichiers (ex. 2 s en FAT). Avec `--compress`, la source est comparée au fichier converti existant. `--dry-run` annonce `(remplacerait une cible plus ancienne)` sans rien écrire. Les remplacements sont comptés au bilan (`, N remplacés`, seulement si N > 0) et listés avec leur sauvegarde ; `--report` contient `totaux.remplaces` et le tableau `remplaces` ; en `--format json`, la ligne d'action porte `"remplace": true` (clé absente sinon). `sort-files undo` restaure la source **et** l'ancienne cible depuis la sauvegarde ([§8.6](#86-annuler-un-tri-sort-files-undo)). Les sauvegardes ne sont jamais purgées automatiquement : les supprimer avec le journal quand elles ne servent plus. Si le tri est interrompu entre la sauvegarde et la ligne de journal, l'ancienne cible reste dans le dossier `.backups/`.
 - Les fichiers renommés sont suffixés de `(renommé)` sur leur ligne d'action, comptés au bilan (`, N renommés`, seulement si N > 0) et listés ; `--report` contient `totaux.renommes` et le tableau `renommes`. En `--format json`, la ligne d'action porte `"renomme": true` (clé absente sinon).
 
 ```sh
@@ -235,7 +236,7 @@ sort-files -s ~/Downloads -r facture Factures --flat --on-conflict rename
 | `-v, -vv` | | Verbosité : `-v` ajoute la règle appliquée, `-vv` ajoute la portée de recherche et le motif de non-classement. Voir [§8.4](#84-niveaux-de-verbosité-et-format-json). |
 | `--quiet` | | N'affiche que le bilan et les erreurs/conflits. Incompatible avec `-v`. Distinct de `-q`. |
 | `--format` | `text`\|`json` | Format des lignes d'action (défaut `text`). `json` : une ligne JSON par action. Incompatible avec `-p`. |
-| `--on-conflict` | `skip` \| `rename` | Si la cible existe : `skip` (défaut) conserve la source et signale un conflit ; `rename` ajoute le premier suffixe libre `-1`, `-2`… Voir [§3](#conflits). |
+| `--on-conflict` | `skip` \| `rename` \| `overwrite-older` | Si la cible existe : `skip` (défaut) conserve la source et signale un conflit ; `rename` ajoute le premier suffixe libre `-1`, `-2`… ; `overwrite-older` remplace une cible **strictement plus ancienne** que la source, après l'avoir sauvegardée pour `undo`. Voir [§3](#conflits). |
 | `--journal` | `FICHIER` | Chemin du journal d'exécution (fichier inexistant, hors `SOURCE`). Défaut : dossier d'état. Jamais écrit en simulation. Voir [§8.5](#85-journal-dexécution). |
 | `--exclude` | `REGEXP` | Exclut du tri les fichiers/dossiers dont le chemin relatif à `SOURCE` correspond. Répétable. Voir [§3](#exclusions). |
 | `-p, --dashboard` | | Progression et bilan par destination, sans log par fichier. |
@@ -438,7 +439,7 @@ Contenu :
   "compression": true,
   "duree_s": 12.4,
   "debit_fichiers_par_s": 84.2,
-  "totaux": { "analyses": 1044, "deplaces": 980, "non_classes": 60, "exclus": 0, "renommes": 0, "conflits": 2, "erreurs": 2,
+  "totaux": { "analyses": 1044, "deplaces": 980, "non_classes": 60, "exclus": 0, "renommes": 0, "remplaces": 0, "conflits": 2, "erreurs": 2,
               "octets_source": 0, "octets_finaux": 0, "convertis": 0,
               "conserves_tels_quels": 0, "octets_economises": 0, "dossiers_supprimes": 0 },
   "destinations": [ { "dossier": "Factures", "deplaces": 54, "octets_source": 0, "octets_finaux": 0, "...": "..." } ],
@@ -447,7 +448,8 @@ Contenu :
   "meilleurs_gains": [ { "fichier": "/chemin/s.wav", "avant": 264678, "apres": 79601 } ],
   "conflits": [ { "source": "...", "cible": "...", "cause": "..." } ],
   "erreurs":  [ { "source": "...", "cible": null, "cause": "..." } ],
-  "renommes": [ { "source": "...", "cible": "..." } ]
+  "renommes": [ { "source": "...", "cible": "..." } ],
+  "remplaces": [ { "source": "...", "cible": "...", "sauvegarde": "/chemin/run.jsonl.backups/000001-a.txt" } ]
 }
 ```
 
@@ -514,6 +516,8 @@ Chaque exécution **réelle** écrit un journal durable des opérations réussie
  "taille_source":1204,"taille_cible":1204,
  "empreinte_source":"<sha256>","empreinte_cible":"<sha256>",
  "renomme":false,        // true si --on-conflict rename a suffixé la cible
+ // "remplace":{"sauvegarde":"…/run.jsonl.backups/000001-a.txt","taille":3,"empreinte":"<sha256>"}
+ //   (clé présente seulement si --on-conflict overwrite-older a remplacé une cible plus ancienne)
  "reversible":true}      // false pour une conversion
 {"type":"fin","horodatage":"2026-11-29T10:00:03Z",
  "totaux":{"deplaces":1,"renommes":0,"convertis":0,"conflits":0,"erreurs":0,"non_classes":3}}
@@ -548,6 +552,7 @@ Les opérations sont rejouées **à l'envers** : chaque `cible` retourne vers sa
 - **cible absente** → rien n'est fait, `[ABSENT]` ;
 - **empreinte SHA-256 différente** (fichier modifié depuis le tri) → fichier non touché, `[MODIFIE]` ;
 - **source déjà occupée** → jamais d'écrasement, `[CONFLIT]` ;
+- **remplacement (`overwrite-older`)** : après avoir remis la source en place, `undo` restaure l'ancienne cible depuis `<journal>.backups/` (`[CIBLE RESTAUREE]`). Si la sauvegarde est absente ou modifiée (`[SAUVEGARDE ABSENTE]`, `[SAUVEGARDE MODIFIEE]`), le fichier concerné n'est **pas** annulé (rien n'est touché) ; une cible modifiée depuis le tri reste `[MODIFIE]`. Une conversion sans `--keep-originals` reste `[NON ANNULABLE]`, mais le message indique où se trouve l'ancienne cible sauvegardée ;
 - **conversion sans `--keep-originals`** → `[NON ANNULABLE]` : l'original a été supprimé, seul le fichier converti subsiste ;
 - **conversion avec `--keep-originals`** → le fichier converti est **supprimé** (`[RETIRE]`) à condition que son empreinte soit inchangée **et** que l'original existe encore avec son empreinte d'origine ; sinon rien n'est supprimé : `[ORIGINAL ABSENT]`, `[ORIGINAL MODIFIE]`, `[MODIFIE]` ou `[ABSENT]`. Avec `-n`, `[DRY-RUN]` ; le bilan ajoute `N convertis retirés` (ou `à retirer`).
 
@@ -588,7 +593,7 @@ Les déplacements simples et les conversions faites **sans** `--keep-originals` 
 
 | Code | Signification |
 |---|---|
-| `0` | tout s'est bien passé (les non classés et les fichiers renommés par `--on-conflict rename` ne sont **pas** une erreur) |
+| `0` | tout s'est bien passé (les non classés et les fichiers renommés par `--on-conflict rename` ou remplacés par `--on-conflict overwrite-older` ne sont **pas** une erreur) |
 | `1` | au moins un **conflit** ou une **erreur** ; ou parcours / écriture du rapport incomplet |
 | `2` | (`undo` / `clean` : journal introuvable ou invalide) arguments invalides, source ou destination invalide, outil de compression manquant, chemin de rapport ou de journal refusé |
 
@@ -668,7 +673,7 @@ sort-files --otherwise Divers ~/Source ~/Destination
 
 ## 11. Sécurité et garanties
 
-- **Pas d'écrasement.** La cible est réservée par création exclusive (`create_new`) avant le déplacement. Si elle existe déjà, ou apparaît entre-temps, c'est un **conflit** et la source reste en place ; avec `--on-conflict rename`, le fichier prend à la place un suffixe libre, sans jamais remplacer l'existant.
+- **Pas d'écrasement sans sauvegarde.** Avec `--on-conflict overwrite-older`, une cible n'est remplacée que si elle est strictement plus ancienne **et** après sauvegarde réussie dans `<journal>.backups/` ; si le déplacement échoue ensuite, elle est remise en place. Sinon, la cible est réservée par création exclusive (`create_new`) avant le déplacement. Si elle existe déjà, ou apparaît entre-temps, c'est un **conflit** et la source reste en place ; avec `--on-conflict rename`, le fichier prend à la place un suffixe libre, sans jamais remplacer l'existant.
 - **Journal jamais écrasé, écrit opération par opération.** Voir [§8.5](#85-journal-dexécution).
 - **Annulation prudente.** `undo` ne touche jamais un fichier absent ou modifié (contrôle d'empreinte), n'écrase jamais une source existante et ne supprime rien, sauf un fichier converti (`--keep-originals`) vérifié par empreinte, original intact. Voir [§8.6](#86-annuler-un-tri-sort-files-undo).
 - **Nettoyage prudent.** `clean` ne supprime un original que si le fichier converti et l'original ont encore leur empreinte journalisée ; sans converti valide, l'original n'est jamais touché. Voir [§8.7](#87-supprimer-les-originaux-conservés-sort-files-clean).

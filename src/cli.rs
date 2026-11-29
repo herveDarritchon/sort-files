@@ -143,7 +143,8 @@ struct Cli {
     /// Chemin du journal d'exécution JSONL (fichier inexistant ; défaut : dossier d'état)
     #[arg(long, value_name = "FICHIER", value_parser = text)]
     journal: Option<String>,
-    /// Si la cible existe : skip (source conservée, défaut) ou rename (suffixe -1, -2…)
+    /// Si la cible existe : skip (source conservée, défaut), rename (suffixe -1, -2…) ou
+    /// overwrite-older (remplace une cible plus ancienne, sauvegardée pour undo)
     #[arg(long, value_enum, default_value_t = OnConflict::Skip)]
     on_conflict: OnConflict,
     /// Générer le script de complétion pour un shell
@@ -255,6 +256,7 @@ pub enum Format {
 pub enum OnConflict {
     Skip,
     Rename,
+    OverwriteOlder,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -516,6 +518,8 @@ mod tests {
         assert_eq!(cfg(&base).on_conflict, OnConflict::Skip);
         let c = cfg(&[&base[..], &["--on-conflict", "rename"]].concat());
         assert_eq!(c.on_conflict, OnConflict::Rename);
+        let c = cfg(&[&base[..], &["--on-conflict", "overwrite-older"]].concat());
+        assert_eq!(c.on_conflict, OnConflict::OverwriteOlder);
         let c = cfg(&[&base[..], &["--on-conflict", "skip"]].concat());
         assert_eq!(c.on_conflict, OnConflict::Skip);
         assert!(p(&[&base[..], &["--on-conflict", "overwrite"]].concat()).is_err());
