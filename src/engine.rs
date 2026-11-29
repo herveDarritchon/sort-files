@@ -220,7 +220,7 @@ impl<'a> Engine<'a> {
     }
 
     fn classify(&mut self, path: &Path) -> Result<Option<PathBuf>, String> {
-        let mut fm = FileMatch::new(path, self.cfg.mode, self.cfg.ignore_case);
+        let mut fm = FileMatch::new(path, &self.src, self.cfg.mode, self.cfg.ignore_case);
         for rule in &self.rules {
             let found = fm.contains(&rule.pattern).map_err(|detail| {
                 format!(

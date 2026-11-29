@@ -22,6 +22,8 @@ Hors terminal, progression par paliers.
 Les fichiers existants ne sont jamais volontairement écrasés.
 SOURCE et les dossiers cibles ne doivent pas être imbriqués.
 Les contenus binaires (PDF, Office, images, etc.) ne sont pas extraits.
+Le nom d'un dossier correspondant à une règle entraîne les fichiers qu'il contient
+(chemin relatif à SOURCE ; le nom de SOURCE lui-même est exclu).
 La recherche textuelle porte sur les octets du fichier (littéral).
 --compress : images (png, jpg, tiff) -> WebP sans perte, audio (mp3, wav, flac,
 m4a, aac, aiff, wma) -> OGG (Opus 192 kbps) ; texte, PDF, DOCX etc. sont déplacés tels quels.

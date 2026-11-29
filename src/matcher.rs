@@ -3,14 +3,15 @@
 use crate::cli::SearchMode;
 use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Component, Path};
 
 const SNIFF: usize = 8192;
 const CHUNK: usize = 64 * 1024;
 
 pub struct FileMatch<'a> {
     path: &'a Path,
-    name: String,
+    /// Composants du chemin relatif à SOURCE (dossiers parents + nom du fichier).
+    names: Vec<String>,
     mode: SearchMode,
     ignore_case: bool,
     /// None = pas encore testé.
@@ -18,17 +19,19 @@ pub struct FileMatch<'a> {
 }
 
 impl<'a> FileMatch<'a> {
-    pub fn new(path: &'a Path, mode: SearchMode, ignore_case: bool) -> Self {
-        let mut name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        if ignore_case {
-            name = name.to_lowercase();
-        }
+    pub fn new(path: &'a Path, src: &Path, mode: SearchMode, ignore_case: bool) -> Self {
+        let rel = path.strip_prefix(src).unwrap_or(path);
+        let names = rel
+            .components()
+            .filter_map(|c| match c {
+                Component::Normal(n) => Some(n.to_string_lossy().into_owned()),
+                _ => None,
+            })
+            .map(|n| if ignore_case { n.to_lowercase() } else { n })
+            .collect();
         Self {
             path,
-            name,
+            names,
             mode,
             ignore_case,
             binary: None,
@@ -43,7 +46,7 @@ impl<'a> FileMatch<'a> {
         } else {
             needle.to_string()
         };
-        if self.mode != SearchMode::Content && self.name.contains(&needle) {
+        if self.mode != SearchMode::Content && self.names.iter().any(|n| n.contains(&needle)) {
             return Ok(true);
         }
         if self.mode == SearchMode::Name {
@@ -114,22 +117,44 @@ mod tests {
     #[test]
     fn name_content_case_binary() {
         let t = file("Report_COF2.txt", b"hello World\n");
-        let mut m = FileMatch::new(&t, SearchMode::Both, false);
+        let src = t.parent().unwrap().to_path_buf();
+        let mut m = FileMatch::new(&t, &src, SearchMode::Both, false);
         assert!(!m.contains("cof2").unwrap());
         assert!(m.contains("COF2").unwrap());
         assert!(m.contains("World").unwrap());
         assert!(!m.contains("world").unwrap());
-        let mut m = FileMatch::new(&t, SearchMode::Both, true);
+        let mut m = FileMatch::new(&t, &src, SearchMode::Both, true);
         assert!(m.contains("cof2").unwrap());
         assert!(m.contains("WORLD").unwrap());
-        let mut m = FileMatch::new(&t, SearchMode::Name, false);
+        let mut m = FileMatch::new(&t, &src, SearchMode::Name, false);
         assert!(!m.contains("World").unwrap());
-        let mut m = FileMatch::new(&t, SearchMode::Content, false);
+        let mut m = FileMatch::new(&t, &src, SearchMode::Content, false);
         assert!(!m.contains("COF2").unwrap());
 
         let b = file("bin.dat", b"abc\0needle");
-        let mut m = FileMatch::new(&b, SearchMode::Both, false);
+        let mut m = FileMatch::new(&b, &src, SearchMode::Both, false);
         assert!(!m.contains("needle").unwrap());
+    }
+
+    #[test]
+    fn directory_name_applies_to_files() {
+        let root = std::env::temp_dir().join(format!("sortfiles-dir-{}", std::process::id()));
+        let sub = root.join("cof2_dossier").join("sous");
+        fs::create_dir_all(&sub).unwrap();
+        let f = sub.join("b.txt");
+        fs::write(&f, b"rien").unwrap();
+        let m = |mode, ic| FileMatch::new(&f, &root, mode, ic);
+        assert!(m(SearchMode::Both, false).contains("cof2").unwrap());
+        assert!(m(SearchMode::Name, false).contains("sous").unwrap());
+        assert!(!m(SearchMode::Both, false).contains("COF2").unwrap());
+        assert!(m(SearchMode::Both, true).contains("COF2").unwrap());
+        assert!(!m(SearchMode::Content, false).contains("cof2").unwrap());
+        // Pas de correspondance à cheval sur un séparateur.
+        assert!(!m(SearchMode::Both, false).contains("dossier/sous").unwrap());
+        // Le nom de SOURCE lui-même est exclu.
+        let inner = root.join("cof2_dossier");
+        assert!(!FileMatch::new(&f, &inner.join("sous"), SearchMode::Name, false)
+            .contains("cof2").unwrap());
     }
 
     #[test]

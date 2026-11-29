@@ -168,10 +168,21 @@ Types de règles :
 
 | Option | Satisfaite quand… |
 |---|---|
-| `-r, --rule CHAINE DOSSIER` | `CHAINE` est présente dans le nom **ou** dans le contenu texte |
-| `--rule-not CHAINE DOSSIER` | `CHAINE` est absente du nom **et** du contenu texte |
+| `-r, --rule CHAINE DOSSIER` | `CHAINE` est présente dans le nom (fichier ou dossiers parents) **ou** dans le contenu texte |
+| `--rule-not CHAINE DOSSIER` | `CHAINE` est absente du nom (fichier **et** dossiers parents) **et** du contenu texte |
 
 Au moins une règle **ou** `--otherwise` est obligatoire.
+
+**Les fichiers suivent le nom de leur dossier** : si un dossier situé sous `SOURCE` contient `CHAINE` dans son nom, tous les fichiers qu'il contient, à n'importe quelle profondeur, satisfont la règle. Exemple avec `--rule cof2 COF2` :
+
+```
+SOURCE/cof2_scenario/notes.txt        -->  COF2/cof2_scenario/notes.txt
+SOURCE/cof2_scenario/img/carte.png    -->  COF2/cof2_scenario/img/carte.png
+SOURCE/cof2_fichier.pdf               -->  COF2/cof2_fichier.pdf
+SOURCE/autre/readme.txt               -->  (non classé)
+```
+
+Précisions : seuls les dossiers **sous** `SOURCE` comptent (le nom de `SOURCE` et de ses parents est ignoré) ; l'ordre des règles reste prioritaire (un fichier d'un dossier correspondant à une règle antérieure part avec cette règle) ; `--content-only` désactive cette correspondance par dossier.
 
 Ce qui est ignoré : les liens symboliques de la source (non suivis) et tout ce qui n'est pas un fichier ordinaire.
 
@@ -210,12 +221,12 @@ sort-files [options] SOURCE DESTINATION     # équivaut à --source SOURCE --des
 
 ## 5. Recherche : nom, contenu, casse
 
-- **Par défaut** : la chaîne est cherchée dans le nom du fichier, puis dans son contenu.
+- **Par défaut** : la chaîne est cherchée dans le nom, puis dans le contenu.
 - `--name-only` : nom seulement. Aucune lecture de contenu (rapide).
 - `--content-only` : contenu seulement.
 - `-i` : insensible à la casse (nom et contenu).
 
-Le **nom** s'entend comme le nom du fichier seul (pas le chemin des dossiers parents).
+Le **nom** s'entend comme le nom du fichier **et** les noms des dossiers qui le séparent de `SOURCE` (chemin relatif à `SOURCE`). Chaque composant est testé séparément : une chaîne ne peut pas chevaucher un `/`.
 
 Le **contenu** est lu seulement si le fichier est **texte** : un fichier contenant un octet nul (`\0`) dans ses 8 premiers Ko est considéré **binaire** et jamais fouillé. Conséquences :
 
