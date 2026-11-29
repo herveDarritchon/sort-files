@@ -100,8 +100,8 @@ fn config_errors_are_clear() {
     for (json, needle) in [
         ("{", "JSON invalide"),
         (
-            r#"{"source":"s","compress":true}"#,
-            "clé inconnue « compress »",
+            r#"{"source":"s","on_conflict":"skip"}"#,
+            "clé inconnue « on_conflict »",
         ),
         (r#"{"source":"s","dry_run":"oui"}"#, "booléen"),
         (
@@ -260,4 +260,71 @@ fn config_exclude_invalid_regex_matches_command_line() {
     assert_ne!(code(&out), 0);
     assert!(stderr(&out).contains("Expression régulière d'exclusion invalide"));
     assert_eq!(sb.src_tree(), set(&["a.txt"]));
+}
+
+#[test]
+fn config_keep_originals_requires_compress() {
+    // Toujours exécuté : rejeté avant tout accès aux outils.
+    let sb = sandbox();
+    sb.file("a.txt", "x");
+    let json = json_for(&sb, r#""otherwise":"Reste","keep_originals":true"#);
+    let out = run_config(&sb, &json, &[]);
+    assert_eq!(code(&out), 2);
+    assert!(stderr(&out).contains("--keep-originals nécessite --compress"));
+    assert_eq!(sb.src_tree(), set(&["a.txt"]));
+    assert!(sb.dest_tree().is_empty());
+}
+
+#[test]
+fn config_compress_is_forwarded() {
+    // PATH vidé : l'erreur « nécessite cwebp » prouve que la clé est prise en compte.
+    let sb = sandbox();
+    sb.file("a.png", "x");
+    let json = json_for(&sb, r#""otherwise":"Reste","compress":true"#);
+    let f = sb.tmp.path().join("conf.json");
+    write(&f, json.as_bytes());
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_sort-files"))
+        .args(["--config", f.to_str().unwrap()])
+        .env("PATH", "")
+        .current_dir(sb.tmp.path())
+        .output()
+        .unwrap();
+    assert_eq!(code(&out), 2);
+    assert!(stderr(&out).contains("--compress nécessite"));
+    assert_eq!(sb.src_tree(), set(&["a.png"]));
+}
+
+#[test]
+fn config_compress_and_keep_originals_like_command_line() {
+    if !tool_available("cwebp", "-version") || !tool_available("ffmpeg", "-version") {
+        eprintln!("SKIP : cwebp/ffmpeg absents");
+        return;
+    }
+    let make = |sb: &Sandbox| {
+        let ok = std::process::Command::new("ffmpeg")
+            .args(["-v", "quiet", "-f", "lavfi", "-i", "color=c=red:s=256x256"])
+            .args(["-frames:v", "1"])
+            .arg(sb.src.join("p.png"))
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "génération du PNG de test");
+    };
+    let a = sandbox();
+    make(&a);
+    let json = json_for(
+        &a,
+        r#""rules":[{"pattern":"p","folder":"I"}],"compress":true,"keep_originals":true"#,
+    );
+    let out = run_config(&a, &json, &[]);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+
+    let b = sandbox();
+    make(&b);
+    let out = b.run(&["-c", "--keep-originals", "-r", "p", "I"]);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+
+    assert_eq!(a.src_tree(), b.src_tree());
+    assert_eq!(a.dest_tree(), b.dest_tree());
+    assert!(a.src_tree().contains("p.png"));
 }

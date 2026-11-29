@@ -3,7 +3,7 @@
 use crate::cli::{Kind, RawOptions, Rule, text};
 use serde_json::{Map, Value};
 
-const KEYS: [&str; 10] = [
+const KEYS: [&str; 12] = [
     "source",
     "destination",
     "rules",
@@ -14,6 +14,8 @@ const KEYS: [&str; 10] = [
     "content_only",
     "flat",
     "exclude",
+    "compress",
+    "keep_originals",
 ];
 const RULE_KEYS: [&str; 3] = ["pattern", "folder", "type"];
 
@@ -45,6 +47,8 @@ fn parse(content: &str) -> Result<RawOptions, String> {
     raw.name_only = bool_field(&obj, "name_only")?;
     raw.content_only = bool_field(&obj, "content_only")?;
     raw.flat = bool_field(&obj, "flat")?;
+    raw.compress = bool_field(&obj, "compress")?;
+    raw.keep_originals = bool_field(&obj, "keep_originals")?;
     if let Some(v) = obj.get("exclude") {
         let items = v
             .as_array()
@@ -190,10 +194,24 @@ mod tests {
     }
 
     #[test]
+    fn conversion_options() {
+        let r = parse(r#"{"source":"s"}"#).unwrap();
+        assert!(!r.compress && !r.keep_originals);
+        let r = parse(r#"{"compress":true,"keep_originals":true}"#).unwrap();
+        assert!(r.compress && r.keep_originals);
+        for key in ["compress", "keep_originals"] {
+            assert!(
+                err(&format!(r#"{{"{key}":"oui"}}"#))
+                    .contains(&format!("« {key} » doit être un booléen"))
+            );
+        }
+    }
+
+    #[test]
     fn errors() {
         assert!(err("{").starts_with("JSON invalide :"));
         assert_eq!(err("[]"), "l'objet JSON racine est attendu.");
-        assert!(err(r#"{"compress":true}"#).starts_with("clé inconnue « compress »"));
+        assert!(err(r#"{"on_conflict":"skip"}"#).starts_with("clé inconnue « on_conflict »"));
         assert!(
             err(r#"{"rules":[{"pattern":"a","folder":"A","x":1}]}"#)
                 .starts_with("clé inconnue « rules[1].x »")

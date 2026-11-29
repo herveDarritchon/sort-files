@@ -450,6 +450,9 @@ pub fn build_config(raw: RawOptions) -> Result<Config, String> {
     if raw.format == Format::Json && raw.dashboard {
         return Err("--format json est incompatible avec --dashboard.".into());
     }
+    if raw.keep_originals && !raw.compress {
+        return Err("--keep-originals nécessite --compress.".into());
+    }
     let mode = match (raw.name_only, raw.content_only) {
         (true, true) => {
             return Err("--name-only et --content-only sont incompatibles.".into());
@@ -771,6 +774,23 @@ mod tests {
         assert!(!cfg(&[&base[..], &["-c"]].concat()).keep_originals);
         assert!(cfg(&[&base[..], &["-c", "--keep-originals"]].concat()).keep_originals);
         assert!(p(&[&base[..], &["--keep-originals"]].concat()).is_err());
+    }
+
+    #[test]
+    fn build_config_keep_originals_requires_compress() {
+        let raw = |compress, keep_originals| RawOptions {
+            source: Some("s".into()),
+            otherwise: Some("o".into()),
+            compress,
+            keep_originals,
+            ..RawOptions::default()
+        };
+        assert_eq!(
+            build_config(raw(false, true)).unwrap_err(),
+            "--keep-originals nécessite --compress."
+        );
+        assert!(build_config(raw(true, true)).unwrap().keep_originals);
+        assert!(build_config(raw(true, false)).is_ok());
     }
 
     #[test]
