@@ -35,6 +35,8 @@ La recherche textuelle porte sur les octets du fichier (littéral).
 m4a, aac, aiff, wma) -> OGG (Opus 192 kbps) ; texte, PDF, DOCX etc. sont déplacés tels quels.
 L'original est supprimé après conversion ; s'il est plus petit que le résultat, il est
 simplement déplacé. mp3/jpg -> conversion avec perte vers avec perte. Exige cwebp et ffmpeg (libopus).
+--keep-originals (avec --compress) conserve l'original à sa place : aucune économie d'espace,
+mais `sort-files undo` peut retirer les fichiers convertis. Sans elle, une conversion n'est pas annulable.
 --report FICHIER écrit un rapport JSON (totaux, destinations, types, erreurs) ;
 le fichier ne doit pas exister et ne doit pas se trouver dans SOURCE.
 L'ancienne syntaxe [options] SOURCE DESTINATION reste acceptée.
@@ -119,6 +121,9 @@ struct Cli {
     /// Convertir images en WebP et audio en OGG (nécessite cwebp, ffmpeg)
     #[arg(short = 'c', long)]
     compress: bool,
+    /// Avec --compress : conserver l'original à sa place (conversion annulable par undo)
+    #[arg(long, requires = "compress")]
+    keep_originals: bool,
     /// Écrire le rapport d'exécution au format JSON (fichier inexistant)
     #[arg(long, value_name = "FICHIER", value_parser = text)]
     report: Option<String>,
@@ -241,6 +246,7 @@ pub struct Config {
     pub hide_unmatched: bool,
     pub dashboard: bool,
     pub compress: bool,
+    pub keep_originals: bool,
     pub report: Option<String>,
     pub verbose: u8,
     pub quiet: bool,
@@ -339,6 +345,7 @@ pub fn parse_from(args: &[String]) -> Result<Parsed, clap::Error> {
         hide_unmatched: cli.hide_unmatched,
         dashboard: cli.dashboard,
         compress: cli.compress,
+        keep_originals: cli.keep_originals,
         report: cli.report,
         verbose: cli.verbose,
         quiet: cli.quiet,
@@ -485,6 +492,14 @@ mod tests {
         assert!(c.dry_run && c.format == Format::Json);
         assert!(parse_undo(&a(&["a", "b"])).is_err());
         assert!(parse_undo(&a(&["--bogus"])).is_err());
+    }
+
+    #[test]
+    fn keep_originals_requires_compress() {
+        let base = ["-s", "s", "--otherwise", "o"];
+        assert!(!cfg(&[&base[..], &["-c"]].concat()).keep_originals);
+        assert!(cfg(&[&base[..], &["-c", "--keep-originals"]].concat()).keep_originals);
+        assert!(p(&[&base[..], &["--keep-originals"]].concat()).is_err());
     }
 
     #[test]

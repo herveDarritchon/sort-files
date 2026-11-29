@@ -23,6 +23,8 @@ pub struct Operation<'a> {
     pub hash_source: String,
     pub hash_target: String,
     pub renamed: bool,
+    /// Conversion qui a laissé l'original en place (`--keep-originals`).
+    pub original_kept: bool,
 }
 
 impl Operation<'_> {
@@ -38,8 +40,9 @@ impl Operation<'_> {
             "empreinte_source": self.hash_source,
             "empreinte_cible": self.hash_target,
             "renomme": self.renamed,
-            // Une conversion supprime l'original : non restaurable.
-            "reversible": !self.converted,
+            "original_conserve": self.converted && self.original_kept,
+            // Une conversion qui supprime l'original est irréversible.
+            "reversible": !self.converted || self.original_kept,
         })
     }
 }
@@ -182,6 +185,9 @@ pub struct Entry {
     pub source: PathBuf,
     pub target: PathBuf,
     pub hash_target: String,
+    pub hash_source: String,
+    /// Conversion dont l'original a été conservé (annulable en retirant la cible).
+    pub original_kept: bool,
 }
 
 /// Relit les opérations d'un journal. Une dernière ligne invalide (coupure
@@ -227,6 +233,11 @@ pub fn parse(text: &str) -> Result<Vec<Entry>, String> {
                     source: PathBuf::from(field("source")?),
                     target: PathBuf::from(field("cible")?),
                     hash_target: field("empreinte_cible")?,
+                    hash_source: v["empreinte_source"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                    original_kept: v["original_conserve"].as_bool().unwrap_or(false),
                 });
             }
             "fin" => {}
@@ -334,6 +345,7 @@ mod tests {
             hash_source: "h".into(),
             hash_target: "h".into(),
             renamed: false,
+            original_kept: false,
         };
         j.record(&op).unwrap();
         // Lecture sans fin ni drop : l'opération est déjà présente.
@@ -400,10 +412,32 @@ mod tests {
             hash_source: "a".into(),
             hash_target: "b".into(),
             renamed: true,
+            original_kept: false,
         };
         let v = op.to_json();
         assert_eq!(v["operation"], "converti");
         assert_eq!(v["reversible"], false);
         assert_eq!(v["renomme"], true);
+        assert_eq!(v["original_conserve"], false);
+        let kept = Operation {
+            original_kept: true,
+            ..op
+        };
+        let v = kept.to_json();
+        assert_eq!(v["reversible"], true);
+        assert_eq!(v["original_conserve"], true);
+    }
+
+    #[test]
+    fn parse_reads_original_kept_with_default_false() {
+        let kept = format!(
+            "{}\n{}",
+            r#"{"type":"debut","version":1}"#,
+            r#"{"type":"operation","operation":"converti","source":"/s/a.png","cible":"/d/a.webp","empreinte_source":"s","empreinte_cible":"t","original_conserve":true}"#
+        );
+        let e = parse(&kept).unwrap();
+        assert!(e[0].converted && e[0].original_kept);
+        assert_eq!(e[0].hash_source, "s");
+        assert!(!parse(&sample("")).unwrap()[0].original_kept);
     }
 }

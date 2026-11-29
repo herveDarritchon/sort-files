@@ -137,6 +137,9 @@ pub fn gain(st: &Stats) -> Option<(u64, f64)> {
 }
 
 pub fn gain_txt(st: &Stats) -> String {
+    if st.compress && st.keep_originals && !st.dry_run && st.converted > 0 {
+        return "aucun (originaux conservés)".to_string();
+    }
     match gain(st) {
         Some((b, p)) => format!("−{p:.0} % · {}", human_bytes(b)),
         None => "—".to_string(),
