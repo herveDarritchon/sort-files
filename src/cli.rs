@@ -184,13 +184,21 @@ pub fn parse_from(args: &[String]) -> Result<Parsed, clap::Error> {
     let fail = |cmd: &mut Command, msg: &str| cmd.error(ErrorKind::ValueValidation, msg);
 
     let mut rules = ordered_rules(&matches, "rule", Kind::Yes, &cli.rule);
-    rules.extend(ordered_rules(&matches, "rule_not", Kind::Not, &cli.rule_not));
+    rules.extend(ordered_rules(
+        &matches,
+        "rule_not",
+        Kind::Not,
+        &cli.rule_not,
+    ));
     rules.sort_by_key(|(i, _)| *i);
     let rules: Vec<Rule> = rules.into_iter().map(|(_, r)| r).collect();
 
     for r in &rules {
         if let Err(e) = regex::bytes::Regex::new(&r.pattern) {
-            return Err(fail(&mut cmd, &format!("Expression régulière invalide « {} » : {e}", r.pattern)));
+            return Err(fail(
+                &mut cmd,
+                &format!("Expression régulière invalide « {} » : {e}", r.pattern),
+            ));
         }
     }
     let (mut source, mut root) = (cli.source, cli.destination);
@@ -209,7 +217,10 @@ pub fn parse_from(args: &[String]) -> Result<Parsed, clap::Error> {
         return Err(fail(&mut cmd, "Indiquer --source SOURCE (voir --help)."));
     };
     if rules.is_empty() && cli.otherwise.is_none() {
-        return Err(fail(&mut cmd, "Indiquer au moins une règle ou --otherwise."));
+        return Err(fail(
+            &mut cmd,
+            "Indiquer au moins une règle ou --otherwise.",
+        ));
     }
     let mode = match (cli.name_only, cli.content_only) {
         (true, _) => SearchMode::Name,
@@ -272,7 +283,19 @@ mod tests {
     #[test]
     fn rules_keep_order_and_kind() {
         let c = cfg(&[
-            "-s", "src", "-r", "a", "A", "--rule-not", "b", "B", "-r", "c", "C", "-n", "-i",
+            "-s",
+            "src",
+            "-r",
+            "a",
+            "A",
+            "--rule-not",
+            "b",
+            "B",
+            "-r",
+            "c",
+            "C",
+            "-n",
+            "-i",
         ]);
         let pats: Vec<_> = c.rules.iter().map(|r| r.pattern.as_str()).collect();
         assert_eq!(pats, ["a", "b", "c"]);
@@ -300,7 +323,17 @@ mod tests {
         assert!(p(&["-r", "a", "A"]).is_err());
         assert!(p(&["-s", "x"]).is_err());
         assert!(p(&["-s", "x", "-s", "y", "--otherwise", "z"]).is_err());
-        assert!(p(&["-s", "x", "--name-only", "--content-only", "--otherwise", "z"]).is_err());
+        assert!(
+            p(&[
+                "-s",
+                "x",
+                "--name-only",
+                "--content-only",
+                "--otherwise",
+                "z"
+            ])
+            .is_err()
+        );
         assert!(p(&["-s", "x", "-r", "", "A"]).is_err());
         assert!(p(&["-s", "x", "-r", "a\nb", "A"]).is_err());
         assert!(p(&["-s", "x", "--bogus"]).is_err());

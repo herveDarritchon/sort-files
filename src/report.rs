@@ -88,7 +88,10 @@ mod tests {
         let _ = fs::remove_file(&p);
         let v = json!({"a": 1});
         write(&p, &v).unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&fs::read_to_string(&p).unwrap()).unwrap(), v);
+        assert_eq!(
+            serde_json::from_str::<Value>(&fs::read_to_string(&p).unwrap()).unwrap(),
+            v
+        );
         assert!(write(&p, &v).is_err());
         let _ = fs::remove_file(&p);
     }

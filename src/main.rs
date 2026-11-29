@@ -29,7 +29,8 @@ fn main() {
         Err(e) => e.exit(),
     };
 
-    if cfg.compress && !cfg.dry_run
+    if cfg.compress
+        && !cfg.dry_run
         && let Err(e) = convert::check_tools()
     {
         fail(&e);
@@ -42,7 +43,8 @@ fn main() {
     if src == Path::new("/") {
         fail("SOURCE ne peut pas être la racine /.");
     }
-    let cwd = std::fs::canonicalize(".").unwrap_or_else(|_| fail("Répertoire courant inaccessible."));
+    let cwd =
+        std::fs::canonicalize(".").unwrap_or_else(|_| fail("Répertoire courant inaccessible."));
 
     let root = match &cfg.root {
         Some(r) => paths::resolve_directory(Path::new(r), &cwd)
@@ -51,14 +53,22 @@ fn main() {
     };
     let resolve_target = |raw: &str| -> Option<PathBuf> {
         let p = Path::new(raw);
-        let full = if p.is_absolute() { p.to_path_buf() } else { root.join(p) };
+        let full = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            root.join(p)
+        };
         let dest = paths::resolve_directory(&full, &cwd)?;
         paths::validate_destination(&dest, &src).then_some(dest)
     };
 
     let report_path = cfg.report.as_ref().map(|r| {
         let p = Path::new(r);
-        let full = if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) };
+        let full = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            cwd.join(p)
+        };
         let parent = full.parent().and_then(|d| std::fs::canonicalize(d).ok());
         let Some(parent) = parent.filter(|d| d.is_dir()) else {
             fail(&format!("Dossier du rapport inexistant : {r}"));
@@ -89,7 +99,12 @@ fn main() {
             re: regex::bytes::RegexBuilder::new(&r.pattern)
                 .case_insensitive(cfg.ignore_case)
                 .build()
-                .unwrap_or_else(|e| fail(&format!("Expression régulière invalide « {} » : {e}", r.pattern))),
+                .unwrap_or_else(|e| {
+                    fail(&format!(
+                        "Expression régulière invalide « {} » : {e}",
+                        r.pattern
+                    ))
+                }),
         })
         .collect();
     let otherwise = cfg.otherwise.as_ref().map(|o| {
@@ -100,5 +115,12 @@ fn main() {
         })
     });
 
-    exit(engine::run(&cfg, src, rules, otherwise, &root, report_path.as_deref()));
+    exit(engine::run(
+        &cfg,
+        src,
+        rules,
+        otherwise,
+        &root,
+        report_path.as_deref(),
+    ));
 }

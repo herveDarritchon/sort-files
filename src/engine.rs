@@ -3,13 +3,13 @@
 use crate::cli::{Config, Kind};
 use crate::convert::{self, Media};
 use crate::matcher::FileMatch;
-use regex::bytes::Regex;
 use crate::paths::check_directory_path;
 use crate::scan;
 use crate::ui;
-use std::fs::{self, OpenOptions};
+use regex::bytes::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -104,7 +104,17 @@ impl Stats {
     }
 
     /// Enregistre un fichier traité avec succès. `after` = None en simulation.
-    fn add_done(&mut self, idx: Option<usize>, ext: &str, path: &Path, before: u64, after: Option<u64>, converted: bool, kept: bool) {
+    #[allow(clippy::too_many_arguments)]
+    fn add_done(
+        &mut self,
+        idx: Option<usize>,
+        ext: &str,
+        path: &Path,
+        before: u64,
+        after: Option<u64>,
+        converted: bool,
+        kept: bool,
+    ) {
         self.bytes_in += before;
         self.bytes_out += after.unwrap_or(0);
         let e = self.by_ext.entry(ext.to_string()).or_default();
@@ -115,7 +125,11 @@ impl Stats {
             if let Some(a) = after {
                 self.converted_in += before;
                 self.saved_bytes += before.saturating_sub(a);
-                self.top_savings.push(Saving { path: path.to_path_buf(), before, after: a });
+                self.top_savings.push(Saving {
+                    path: path.to_path_buf(),
+                    before,
+                    after: a,
+                });
                 self.top_savings
                     .sort_by_key(|s| std::cmp::Reverse(s.before.saturating_sub(s.after)));
                 self.top_savings.truncate(TOP_SAVINGS);
@@ -135,7 +149,10 @@ impl Stats {
 
     fn register(&mut self, dir: &Path) {
         if !self.dests.iter().any(|d| d.dir == dir) {
-            self.dests.push(Dest { dir: dir.to_path_buf(), ..Dest::default() });
+            self.dests.push(Dest {
+                dir: dir.to_path_buf(),
+                ..Dest::default()
+            });
         }
     }
 }
@@ -168,7 +185,11 @@ impl<'a> Engine<'a> {
         rules: Vec<ResolvedRule>,
         otherwise: Option<PathBuf>,
     ) -> Self {
-        let mut stats = Stats { compress: cfg.compress, dry_run: cfg.dry_run, ..Stats::default() };
+        let mut stats = Stats {
+            compress: cfg.compress,
+            dry_run: cfg.dry_run,
+            ..Stats::default()
+        };
         for r in &rules {
             stats.register(&r.folder);
         }
@@ -273,7 +294,11 @@ impl<'a> Engine<'a> {
                 println!("[NON CLASSE] {}", path.display());
             }
             self.stats.unmatched += 1;
-            *self.stats.unmatched_ext.entry(self.cur_ext.clone()).or_default() += 1;
+            *self
+                .stats
+                .unmatched_ext
+                .entry(self.cur_ext.clone())
+                .or_default() += 1;
             return;
         };
         let idx = self.dest_index(&base_folder);
@@ -285,7 +310,11 @@ impl<'a> Engine<'a> {
             target_dir = target_dir.join(parent);
         }
         let name = path.file_name().unwrap_or_default();
-        let media = if self.cfg.compress { convert::classify_ext(path) } else { None };
+        let media = if self.cfg.compress {
+            convert::classify_ext(path)
+        } else {
+            None
+        };
         let target = match media {
             Some(m) => target_dir.join(convert::target_name(Path::new(name), m)),
             None => target_dir.join(name),
@@ -334,7 +363,8 @@ impl<'a> Engine<'a> {
             }
             self.record(Outcome::Moved, idx);
             let (ext, size) = (self.cur_ext.clone(), self.cur_size);
-            self.stats.add_done(idx, &ext, path, size, None, media.is_some(), false);
+            self.stats
+                .add_done(idx, &ext, path, size, None, media.is_some(), false);
             return;
         }
 
@@ -353,7 +383,10 @@ impl<'a> Engine<'a> {
             return;
         }
         if let Some(m) = media {
-            if self.convert_and_commit(path, &target, &target_dir, m, idx).is_some() {
+            if self
+                .convert_and_commit(path, &target, &target_dir, m, idx)
+                .is_some()
+            {
                 return;
             }
             // Résultat plus gros : repli sur déplacement normal.
@@ -399,7 +432,12 @@ impl<'a> Engine<'a> {
             (Ok(a), Ok(b)) if b.len() > 0 => (a.len(), b.len()),
             _ => {
                 let _ = fs::remove_file(&tmp);
-                self.diagnostic(false, path, Some(target), "Conversion : sortie vide ou illisible.");
+                self.diagnostic(
+                    false,
+                    path,
+                    Some(target),
+                    "Conversion : sortie vide ou illisible.",
+                );
                 self.record(Outcome::Error, idx);
                 return Some(());
             }
@@ -411,18 +449,28 @@ impl<'a> Engine<'a> {
         match move_no_clobber(&tmp, target) {
             Ok(()) => {
                 if let Err(e) = fs::remove_file(path) {
-                    self.diagnostic(false, path, Some(target), &format!("suppression source : {e}"));
+                    self.diagnostic(
+                        false,
+                        path,
+                        Some(target),
+                        &format!("suppression source : {e}"),
+                    );
                     self.record(Outcome::Error, idx);
                     return Some(());
                 }
                 if !self.cfg.dashboard {
                     let pct = 100 - tmp_len * 100 / src_len.max(1);
-                    println!("[CONVERTI] {} -> {} (-{pct}%)", path.display(), target.display());
+                    println!(
+                        "[CONVERTI] {} -> {} (-{pct}%)",
+                        path.display(),
+                        target.display()
+                    );
                 }
                 self.record(Outcome::Moved, idx);
                 self.mark_emptied(path);
                 let ext = self.cur_ext.clone();
-                self.stats.add_done(idx, &ext, path, src_len, Some(tmp_len), true, false);
+                self.stats
+                    .add_done(idx, &ext, path, src_len, Some(tmp_len), true, false);
             }
             Err(e) => {
                 let _ = fs::remove_file(&tmp);
@@ -453,19 +501,20 @@ impl<'a> Engine<'a> {
                 self.record(Outcome::Moved, idx);
                 self.mark_emptied(path);
                 let (ext, size) = (self.cur_ext.clone(), self.cur_size);
-                self.stats.add_done(idx, &ext, path, size, Some(size), false, kept);
+                self.stats
+                    .add_done(idx, &ext, path, size, Some(size), false, kept);
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 self.diagnostic(
                     true,
                     path,
-                    Some(&target),
+                    Some(target),
                     "La cible est apparue pendant le traitement ; source conservée.",
                 );
                 self.record(Outcome::Conflict, idx);
             }
             Err(e) => {
-                self.diagnostic(false, path, Some(&target), &format!("déplacement : {e}"));
+                self.diagnostic(false, path, Some(target), &format!("déplacement : {e}"));
                 self.record(Outcome::Error, idx);
             }
         }
@@ -477,7 +526,9 @@ impl<'a> Engine<'a> {
 fn move_no_clobber(from: &Path, to: &Path) -> io::Result<()> {
     OpenOptions::new().write(true).create_new(true).open(to)?;
     let result = match fs::rename(from, to) {
-        Err(e) if e.raw_os_error() == Some(18) => fs::copy(from, to).and_then(|_| fs::remove_file(from)),
+        Err(e) if e.raw_os_error() == Some(18) => {
+            fs::copy(from, to).and_then(|_| fs::remove_file(from))
+        }
         other => other,
     };
     if result.is_err() {
@@ -551,7 +602,12 @@ pub fn run(
     if !cfg.dry_run {
         engine.prune_dirs();
     }
-    engine.stats.elapsed = engine.stats.started.map(|t| t.elapsed()).unwrap_or_default().max(Duration::from_millis(1));
+    engine.stats.elapsed = engine
+        .stats
+        .started
+        .map(|t| t.elapsed())
+        .unwrap_or_default()
+        .max(Duration::from_millis(1));
     reporter.finish(&engine.stats);
 
     if !dashboard && !inventory_ok {
@@ -569,13 +625,20 @@ pub fn run(
     if dashboard {
         print_details(st);
     }
-    let mut code = if st.errors == 0 && st.skipped == 0 { 0 } else { 1 };
+    let mut code = if st.errors == 0 && st.skipped == 0 {
+        0
+    } else {
+        1
+    };
     if let Some(path) = report {
         let value = crate::report::build(st, cfg, &src, root);
         match crate::report::write(path, &value) {
             Ok(()) => println!("Rapport écrit : {}", path.display()),
             Err(e) => {
-                eprintln!("[ERREUR] Écriture du rapport impossible ({}) : {e}", path.display());
+                eprintln!(
+                    "[ERREUR] Écriture du rapport impossible ({}) : {e}",
+                    path.display()
+                );
                 code = code.max(1);
             }
         }

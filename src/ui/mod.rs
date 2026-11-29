@@ -77,7 +77,11 @@ pub fn dest_label(dir: &Path, root: &Path) -> String {
 }
 
 pub fn percent(st: &Stats) -> usize {
-    if st.total == 0 { 100 } else { st.processed * 100 / st.total }
+    if st.total == 0 {
+        100
+    } else {
+        st.processed * 100 / st.total
+    }
 }
 
 pub fn plural(n: usize, one: &str, many: &str) -> String {
@@ -115,7 +119,11 @@ pub fn fmt_duration(d: Duration) -> String {
 /// Fichiers analysés par seconde.
 pub fn rate(st: &Stats) -> f64 {
     let s = st.elapsed_now().as_secs_f64();
-    if s > 0.0 { st.processed as f64 / s } else { 0.0 }
+    if s > 0.0 {
+        st.processed as f64 / s
+    } else {
+        0.0
+    }
 }
 
 pub fn rate_txt(st: &Stats) -> String {
@@ -124,8 +132,12 @@ pub fn rate_txt(st: &Stats) -> String {
 
 /// Gain de compression : (octets économisés, % de la taille source convertie).
 pub fn gain(st: &Stats) -> Option<(u64, f64)> {
-    (st.compress && !st.dry_run && st.converted > 0 && st.converted_in > 0)
-        .then(|| (st.saved_bytes, st.saved_bytes as f64 * 100.0 / st.converted_in as f64))
+    (st.compress && !st.dry_run && st.converted > 0 && st.converted_in > 0).then(|| {
+        (
+            st.saved_bytes,
+            st.saved_bytes as f64 * 100.0 / st.converted_in as f64,
+        )
+    })
 }
 
 pub fn gain_txt(st: &Stats) -> String {
@@ -142,7 +154,12 @@ pub fn dest_detail(d: &Dest, st: &Stats) -> String {
         if st.dry_run {
             s.push_str(&format!(" · {} à convertir", d.converted));
         } else {
-            s.push_str(&format!(" → {} · {} convertis · {} conservés", human_bytes(d.bytes_out), d.converted, d.kept_original));
+            s.push_str(&format!(
+                " → {} · {} convertis · {} conservés",
+                human_bytes(d.bytes_out),
+                d.converted,
+                d.kept_original
+            ));
         }
     }
     s
@@ -158,11 +175,25 @@ pub fn sections(st: &Stats) -> Vec<(String, Vec<String>)> {
         let mut lines: Vec<String> = exts
             .iter()
             .take(TOP)
-            .map(|(e, x)| format!("{:<10} {:>8}  {:>10}", e, thousands(x.count), human_bytes(x.bytes)))
+            .map(|(e, x)| {
+                format!(
+                    "{:<10} {:>8}  {:>10}",
+                    e,
+                    thousands(x.count),
+                    human_bytes(x.bytes)
+                )
+            })
             .collect();
         if exts.len() > TOP {
-            let (c, b) = exts[TOP..].iter().fold((0, 0), |(c, b), (_, x)| (c + x.count, b + x.bytes));
-            lines.push(format!("{:<10} {:>8}  {:>10}", "autres", thousands(c), human_bytes(b)));
+            let (c, b) = exts[TOP..]
+                .iter()
+                .fold((0, 0), |(c, b), (_, x)| (c + x.count, b + x.bytes));
+            lines.push(format!(
+                "{:<10} {:>8}  {:>10}",
+                "autres",
+                thousands(c),
+                human_bytes(b)
+            ));
         }
         out.push(("PAR TYPE".to_string(), lines));
     }
@@ -192,7 +223,11 @@ pub fn sections(st: &Stats) -> Vec<(String, Vec<String>)> {
                     name.into_owned()
                 };
                 let pct = 100.0 - s.after as f64 * 100.0 / s.before.max(1) as f64;
-                format!("{name:<32} {} → {} (−{pct:.0} %)", human_bytes(s.before), human_bytes(s.after))
+                format!(
+                    "{name:<32} {} → {} (−{pct:.0} %)",
+                    human_bytes(s.before),
+                    human_bytes(s.after)
+                )
             })
             .collect();
         out.push(("MEILLEURS GAINS".to_string(), lines));
@@ -203,7 +238,13 @@ pub fn sections(st: &Stats) -> Vec<(String, Vec<String>)> {
 /// Affiche les sections sous forme de texte (dashboard et bilan texte).
 pub fn print_sections(st: &Stats, style: Style) {
     if st.dirs_removed > 0 {
-        println!("\n{}", style.grey(&format!("Dossiers vides supprimés : {}", thousands(st.dirs_removed))));
+        println!(
+            "\n{}",
+            style.grey(&format!(
+                "Dossiers vides supprimés : {}",
+                thousands(st.dirs_removed)
+            ))
+        );
     }
     for (title, lines) in sections(st) {
         println!("\n{}", style.bold(&title));

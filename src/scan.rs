@@ -60,7 +60,12 @@ mod tests {
         let (files, ok) = inventory(&root);
         let names: Vec<_> = files
             .iter()
-            .map(|p| p.strip_prefix(&root).unwrap().to_string_lossy().into_owned())
+            .map(|p| {
+                p.strip_prefix(&root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
             .collect();
         assert!(ok);
         assert_eq!(names, ["d/ok.txt", "real/f.txt"]);

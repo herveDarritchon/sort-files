@@ -41,7 +41,8 @@ impl<'a> FileMatch<'a> {
     /// Ok(true) = correspondance, Ok(false) = aucune, Err = lecture impossible
     /// (ne jamais déplacer sur erreur).
     pub fn contains(&mut self, re: &Regex) -> Result<bool, String> {
-        if self.mode != SearchMode::Content && self.names.iter().any(|n| re.is_match(n.as_bytes())) {
+        if self.mode != SearchMode::Content && self.names.iter().any(|n| re.is_match(n.as_bytes()))
+        {
             return Ok(true);
         }
         if self.mode == SearchMode::Name {
@@ -49,8 +50,7 @@ impl<'a> FileMatch<'a> {
         }
         if self.binary.is_none() {
             self.binary = Some(
-                sniff_binary(self.path)
-                    .map_err(|e| format!("lecture (type de contenu) : {e}"))?,
+                sniff_binary(self.path).map_err(|e| format!("lecture (type de contenu) : {e}"))?,
             );
         }
         if self.binary == Some(true) {
@@ -113,7 +113,9 @@ mod tests {
     }
 
     fn m(p: &Path, root: &Path, mode: SearchMode, pat: &str, ic: bool) -> bool {
-        FileMatch::new(p, root, mode).contains(&re(pat, ic)).unwrap()
+        FileMatch::new(p, root, mode)
+            .contains(&re(pat, ic))
+            .unwrap()
     }
 
     #[test]
@@ -159,7 +161,11 @@ mod tests {
         assert!(!m(&f, &r, SearchMode::Both, "dossier/sous", false));
         // Le nom de SOURCE lui-même est exclu.
         let inner = r.join("cof2_dossier").join("sous");
-        assert!(!FileMatch::new(&f, &inner, SearchMode::Name).contains(&re("cof2", false)).unwrap());
+        assert!(
+            !FileMatch::new(&f, &inner, SearchMode::Name)
+                .contains(&re("cof2", false))
+                .unwrap()
+        );
     }
 
     #[test]

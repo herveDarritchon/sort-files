@@ -1,6 +1,9 @@
 //! Rendu texte (ANSI manuel) : repli hors TTY, `NO_COLOR` ou terminal trop petit.
 
-use super::{Reporter, Style, dest_detail, dest_label, fmt_duration, gain_txt, human_bytes, print_sections, rate_txt, thousands};
+use super::{
+    Reporter, Style, dest_detail, dest_label, fmt_duration, gain_txt, human_bytes, print_sections,
+    rate_txt, thousands,
+};
 use crate::engine::Stats;
 use std::io::{Write, stdout};
 use std::path::{Path, PathBuf};
@@ -85,7 +88,11 @@ impl Progress {
             return;
         }
         let done = st.processed >= st.total;
-        let percent = if st.total == 0 { 100 } else { st.processed * 100 / st.total } as i64;
+        let percent = if st.total == 0 {
+            100
+        } else {
+            st.processed * 100 / st.total
+        } as i64;
         let bucket = percent / 10;
         let tick = self.start.elapsed().as_secs() as i64;
         if self.live {
@@ -102,17 +109,20 @@ impl Progress {
         let bar_txt = format!("{}{}", "#".repeat(filled), "-".repeat(20 - filled));
         let tail = format!(
             "{:>3}% | {}/{} | {}:{} | NC:{} | C:{} | E:{} | {} | {}",
-            percent, st.processed, st.total, action_label, st.moved, st.unmatched, st.skipped, st.errors,
-            human_bytes(st.bytes_in), rate_txt(st)
+            percent,
+            st.processed,
+            st.total,
+            action_label,
+            st.moved,
+            st.unmatched,
+            st.skipped,
+            st.errors,
+            human_bytes(st.bytes_in),
+            rate_txt(st)
         );
         let mut out = stdout().lock();
         if self.live {
-            let _ = write!(
-                out,
-                "\r\x1b[K[{}] {}",
-                self.style.green(&bar_txt),
-                tail
-            );
+            let _ = write!(out, "\r\x1b[K[{}] {}", self.style.green(&bar_txt), tail);
             self.line_active = true;
         } else {
             let _ = writeln!(out, "[{bar_txt}] {tail}");
@@ -150,10 +160,20 @@ fn card(style: Style, width: usize, number: &str, color: &str, label: &str) -> [
     };
     let num = style.bold(&style.paint(color, number));
     [
-        format!("{}{}{}", style.dim("╭"), style.dim(&"─".repeat(iw)), style.dim("╮")),
+        format!(
+            "{}{}{}",
+            style.dim("╭"),
+            style.dim(&"─".repeat(iw)),
+            style.dim("╮")
+        ),
         line(num, number.chars().count()),
         line(style.grey(label), label.chars().count()),
-        format!("{}{}{}", style.dim("╰"), style.dim(&"─".repeat(iw)), style.dim("╯")),
+        format!(
+            "{}{}{}",
+            style.dim("╰"),
+            style.dim(&"─".repeat(iw)),
+            style.dim("╯")
+        ),
     ]
 }
 
@@ -168,7 +188,11 @@ fn render_dashboard(st: &Stats, dry_run: bool, root: &Path, style: Style) {
     };
     o.push_str(&format!("\n{}\n\n", style.yellow(banner)));
 
-    let percent = if st.total == 0 { 100 } else { st.processed * 100 / st.total };
+    let percent = if st.total == 0 {
+        100
+    } else {
+        st.processed * 100 / st.total
+    };
     let pct_txt = format!("{percent} %");
     let track = width.saturating_sub(pct_txt.len() + 2);
     let frac = percent as f64 / 100.0;
@@ -188,10 +212,22 @@ fn render_dashboard(st: &Stats, dry_run: bool, root: &Path, style: Style) {
 
     let cw = (width - 1) / 2;
     let cw3 = (width - 2) / 3;
-    let moved_label = if dry_run { "Déplacements prévus" } else { "Fichiers déplacés" };
+    let moved_label = if dry_run {
+        "Déplacements prévus"
+    } else {
+        "Fichiers déplacés"
+    };
     let nc_color = "38;2;170;170;180";
-    let c_color = if st.skipped > 0 { "38;2;230;190;80" } else { nc_color };
-    let e_color = if st.errors > 0 { "38;2;230;100;100" } else { nc_color };
+    let c_color = if st.skipped > 0 {
+        "38;2;230;190;80"
+    } else {
+        nc_color
+    };
+    let e_color = if st.errors > 0 {
+        "38;2;230;100;100"
+    } else {
+        nc_color
+    };
     let row = |cards: Vec<[String; 4]>| -> String {
         (0..4)
             .map(|i| {
@@ -201,7 +237,13 @@ fn render_dashboard(st: &Stats, dry_run: bool, root: &Path, style: Style) {
             .collect::<String>()
     };
     o.push_str(&row(vec![
-        card(style, cw, &thousands(st.moved), "38;2;80;200;140", moved_label),
+        card(
+            style,
+            cw,
+            &thousands(st.moved),
+            "38;2;80;200;140",
+            moved_label,
+        ),
         card(style, cw, &thousands(st.unmatched), nc_color, "Non classés"),
     ]));
     o.push_str(&row(vec![
@@ -210,12 +252,28 @@ fn render_dashboard(st: &Stats, dry_run: bool, root: &Path, style: Style) {
     ]));
     let dur = format!("{} · {}", fmt_duration(st.elapsed_now()), rate_txt(st));
     let mut third = vec![
-        card(style, cw3, &human_bytes(st.bytes_in), nc_color, "Volume traité"),
+        card(
+            style,
+            cw3,
+            &human_bytes(st.bytes_in),
+            nc_color,
+            "Volume traité",
+        ),
         card(style, cw3, &dur, nc_color, "Durée · débit"),
     ];
     if st.compress {
-        let g = if st.dry_run { "—".to_string() } else { gain_txt(st) };
-        third.push(card(style, cw3, &g, "38;2;80;200;140", "Gain de compression"));
+        let g = if st.dry_run {
+            "—".to_string()
+        } else {
+            gain_txt(st)
+        };
+        third.push(card(
+            style,
+            cw3,
+            &g,
+            "38;2;80;200;140",
+            "Gain de compression",
+        ));
     }
     o.push_str(&row(third));
 
@@ -229,7 +287,9 @@ fn render_dashboard(st: &Stats, dry_run: bool, root: &Path, style: Style) {
             if d.moved > 1 { "s" } else { "" }
         );
         let left = format!("📁 {label}");
-        let gap = width.saturating_sub(visible_len(&left) + count.chars().count()).max(1);
+        let gap = width
+            .saturating_sub(visible_len(&left) + count.chars().count())
+            .max(1);
         o.push_str(&format!(
             "{}{}{}\n",
             style.yellow("📁").to_string() + &format!(" {label}"),

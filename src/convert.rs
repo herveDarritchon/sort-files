@@ -69,7 +69,17 @@ pub fn convert(src: &Path, tmp: &Path, media: Media) -> Result<(), String> {
             let mut c = Command::new("ffmpeg");
             c.args(["-nostdin", "-loglevel", "error", "-i"])
                 .arg(src)
-                .args(["-vn", "-c:a", "libopus", "-b:a", "192k", "-map_metadata", "0", "-f", "ogg"])
+                .args([
+                    "-vn",
+                    "-c:a",
+                    "libopus",
+                    "-b:a",
+                    "192k",
+                    "-map_metadata",
+                    "0",
+                    "-f",
+                    "ogg",
+                ])
                 .arg(tmp);
             c
         }
@@ -103,7 +113,13 @@ mod tests {
 
     #[test]
     fn names() {
-        assert_eq!(target_name(Path::new("x.y.jpg"), Media::Image), Path::new("x.y.webp"));
-        assert_eq!(target_name(Path::new("s.wav"), Media::Audio), Path::new("s.ogg"));
+        assert_eq!(
+            target_name(Path::new("x.y.jpg"), Media::Image),
+            Path::new("x.y.webp")
+        );
+        assert_eq!(
+            target_name(Path::new("s.wav"), Media::Audio),
+            Path::new("s.ogg")
+        );
     }
 }
