@@ -206,6 +206,9 @@ Ce qui est ignoré :
 | `--otherwise` | `DOSSIER` | Destination des fichiers sans règle satisfaite. |
 | `-i, --ignore-case` | | Ignore la casse pour toutes les recherches. |
 | `-q, --hide-unmatched` | | Masque les lignes `[NON CLASSE]`. |
+| `-v, -vv` | | Verbosité : `-v` ajoute la règle appliquée, `-vv` ajoute la portée de recherche et le motif de non-classement. Voir [§8.4](#84-niveaux-de-verbosité-et-format-json). |
+| `--quiet` | | N'affiche que le bilan et les erreurs/conflits. Incompatible avec `-v`. Distinct de `-q`. |
+| `--format` | `text`\|`json` | Format des lignes d'action (défaut `text`). `json` : une ligne JSON par action. Incompatible avec `-p`. |
 | `-p, --dashboard` | | Progression et bilan par destination, sans log par fichier. |
 | `--name-only` | | Cherche uniquement dans le nom. Incompatible avec `--content-only`. |
 | `--content-only` | | Cherche uniquement dans le contenu texte. |
@@ -422,6 +425,36 @@ Lecture rapide avec `jq` :
 ```sh
 jq '.totaux' rapport.json
 jq '.erreurs[] | {source, cause}' rapport.json
+```
+
+### 8.4 Niveaux de verbosité et format JSON
+
+**Flux** : les actions (`[DEPLACE]`, `[CONVERTI]`, `[DRY-RUN]`, `[NON CLASSE]`) et le bilan vont sur **stdout** ; les conflits et erreurs vont **toujours sur stderr** (y compris les détails de fin du dashboard). L'ordre relatif entre les deux flux n'est pas garanti.
+
+| Option | Effet |
+|---|---|
+| (défaut) | Une ligne par action, puis le bilan. |
+| `-v` | Ajoute ` [règle : --rule 'motif']` (ou `--rule-not`, `--otherwise`) en fin de ligne. Le format par défaut n'est pas modifié. |
+| `-vv` | Ajoute en plus ` [portée : nom\|contenu\|nom et contenu]` et, pour un non-classé, ` [aucune règle satisfaite]`. |
+| `--quiet` | Supprime les lignes d'action ; il reste le bilan (stdout) et les conflits/erreurs (stderr). |
+| `-q, --hide-unmatched` | Inchangé : masque seulement les `[NON CLASSE]`. |
+
+`--format json` écrit sur stdout **une ligne JSON par action** et rien d'autre (pas de bilan texte ; le code de sortie reste significatif). Les conflits et erreurs restent en texte sur stderr. `-q` masque aussi les non-classés en JSON, `--quiet` supprime toutes les lignes d'action. Les chemins non UTF-8 sont convertis avec perte.
+
+```json
+{"action":"deplace","source":"/src/facture.txt","cible":"/dest/A/facture.txt","regle":{"type":"rule","motif":"facture"},"resultat":"ok"}
+{"action":"non_classe","source":"/src/zzz.txt","cible":null,"regle":null,"resultat":"non_classe"}
+```
+
+| Clé | Valeurs |
+|---|---|
+| `action` | `deplace`, `converti`, `simule` (`--dry-run`), `non_classe` |
+| `source`, `cible` | chemins ; `cible` est `null` pour un non-classé |
+| `regle` | `{"type":"rule"\|"rule-not","motif":"…"}`, `{"type":"otherwise"}` ou `null` |
+| `resultat` | `ok`, `simule`, `non_classe` |
+
+```sh
+sort-files -s ~/Downloads -r facture Factures --format json | jq -r 'select(.action=="deplace") | .cible'
 ```
 
 ---

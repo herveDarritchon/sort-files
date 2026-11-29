@@ -119,3 +119,7 @@ pub fn tool_available(name: &str, flag: &str) -> bool {
         .map(|s| s.success())
         .unwrap_or(false)
 }
+
+pub fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}

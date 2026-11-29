@@ -1,8 +1,9 @@
 //! Classement et déplacement des fichiers (port de `process_file`).
 
-use crate::cli::{Config, Kind};
+use crate::cli::{Config, Format, Kind};
 use crate::convert::{self, Media};
 use crate::matcher::FileMatch;
+use crate::output::{Action, Applied, Event, Output};
 use crate::paths::check_directory_path;
 use crate::scan;
 use crate::ui;
@@ -176,6 +177,9 @@ pub struct Engine<'a> {
     cur_ext: String,
     /// Dossiers d'origine d'où un fichier a été retiré (candidats à la suppression).
     emptied: BTreeSet<PathBuf>,
+    out: Output,
+    /// Règle ayant classé le fichier en cours de traitement.
+    cur_rule: Option<Applied>,
 }
 
 impl<'a> Engine<'a> {
@@ -206,6 +210,8 @@ impl<'a> Engine<'a> {
             cur_size: 0,
             cur_ext: String::new(),
             emptied: BTreeSet::new(),
+            out: Output::from_config(cfg),
+            cur_rule: None,
         }
     }
 
@@ -257,7 +263,7 @@ impl<'a> Engine<'a> {
         self.stats.dests.iter().position(|d| d.dir == folder)
     }
 
-    fn classify(&mut self, path: &Path) -> Result<Option<PathBuf>, String> {
+    fn classify(&mut self, path: &Path) -> Result<Option<(PathBuf, Applied)>, String> {
         let mut fm = FileMatch::new(path, &self.src, self.cfg.mode);
         for rule in &self.rules {
             let found = fm.contains(&rule.re).map_err(|detail| {
@@ -267,14 +273,17 @@ impl<'a> Engine<'a> {
                 )
             })?;
             if (rule.kind == Kind::Yes && found) || (rule.kind == Kind::Not && !found) {
-                return Ok(Some(rule.folder.clone()));
+                let applied = Applied::Rule {
+                    pattern: rule.pattern.clone(),
+                    kind: rule.kind,
+                };
+                return Ok(Some((rule.folder.clone(), applied)));
             }
         }
-        Ok(self.otherwise.clone())
+        Ok(self.otherwise.clone().map(|o| (o, Applied::Otherwise)))
     }
 
     pub fn process_file(&mut self, path: &Path) {
-        let dashboard = self.cfg.dashboard;
         self.cur_size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
         self.cur_ext = path
             .extension()
@@ -289,10 +298,14 @@ impl<'a> Engine<'a> {
                 return;
             }
         };
-        let Some(base_folder) = target_folder else {
-            if !self.cfg.hide_unmatched && !dashboard {
-                println!("[NON CLASSE] {}", path.display());
-            }
+        let Some((base_folder, applied)) = target_folder else {
+            self.out.emit(&Event {
+                action: Action::Unmatched,
+                source: path,
+                target: None,
+                rule: None,
+                note: None,
+            });
             self.stats.unmatched += 1;
             *self
                 .stats
@@ -301,6 +314,7 @@ impl<'a> Engine<'a> {
                 .or_default() += 1;
             return;
         };
+        self.cur_rule = Some(applied);
         let idx = self.dest_index(&base_folder);
         let relative = path.strip_prefix(&self.src).unwrap_or(path);
         let mut target_dir = base_folder;
@@ -357,10 +371,13 @@ impl<'a> Engine<'a> {
                 return;
             }
             self.planned.push((target.clone(), path.to_path_buf()));
-            if !dashboard {
-                let note = if media.is_some() { " (converti)" } else { "" };
-                println!("[DRY-RUN] {} -> {}{note}", path.display(), target.display());
-            }
+            self.out.emit(&Event {
+                action: Action::DryRun,
+                source: path,
+                target: Some(&target),
+                rule: self.cur_rule.as_ref(),
+                note: media.is_some().then(|| "(converti)".to_string()),
+            });
             self.record(Outcome::Moved, idx);
             let (ext, size) = (self.cur_ext.clone(), self.cur_size);
             self.stats
@@ -458,14 +475,14 @@ impl<'a> Engine<'a> {
                     self.record(Outcome::Error, idx);
                     return Some(());
                 }
-                if !self.cfg.dashboard {
-                    let pct = 100 - tmp_len * 100 / src_len.max(1);
-                    println!(
-                        "[CONVERTI] {} -> {} (-{pct}%)",
-                        path.display(),
-                        target.display()
-                    );
-                }
+                let pct = 100 - tmp_len * 100 / src_len.max(1);
+                self.out.emit(&Event {
+                    action: Action::Converted,
+                    source: path,
+                    target: Some(target),
+                    rule: self.cur_rule.as_ref(),
+                    note: Some(format!("(-{pct}%)")),
+                });
                 self.record(Outcome::Moved, idx);
                 self.mark_emptied(path);
                 let ext = self.cur_ext.clone();
@@ -492,12 +509,15 @@ impl<'a> Engine<'a> {
     }
 
     fn finish_move(&mut self, path: &Path, target: &Path, idx: Option<usize>, kept: bool) {
-        let dashboard = self.cfg.dashboard;
         match move_no_clobber(path, target) {
             Ok(()) => {
-                if !dashboard {
-                    println!("[DEPLACE] {} -> {}", path.display(), target.display());
-                }
+                self.out.emit(&Event {
+                    action: Action::Moved,
+                    source: path,
+                    target: Some(target),
+                    rule: self.cur_rule.as_ref(),
+                    note: None,
+                });
                 self.record(Outcome::Moved, idx);
                 self.mark_emptied(path);
                 let (ext, size) = (self.cur_ext.clone(), self.cur_size);
@@ -615,12 +635,15 @@ pub fn run(
         engine.stats.errors += 1;
     }
     let st = &engine.stats;
-    println!(
-        "\nBilan : {} {label}, {} non classés, {} conflits, {} erreurs.",
-        st.moved, st.unmatched, st.skipped, st.errors
-    );
-    if !dashboard {
-        ui::print_text_summary(st);
+    let json = cfg.format == Format::Json;
+    if !json {
+        println!(
+            "\nBilan : {} {label}, {} non classés, {} conflits, {} erreurs.",
+            st.moved, st.unmatched, st.skipped, st.errors
+        );
+        if !dashboard {
+            ui::print_text_summary(st);
+        }
     }
     if dashboard {
         print_details(st);
@@ -633,6 +656,8 @@ pub fn run(
     if let Some(path) = report {
         let value = crate::report::build(st, cfg, &src, root);
         match crate::report::write(path, &value) {
+            // En json, stdout ne porte que les lignes d'action.
+            Ok(()) if json => eprintln!("Rapport écrit : {}", path.display()),
             Ok(()) => println!("Rapport écrit : {}", path.display()),
             Err(e) => {
                 eprintln!(
@@ -656,19 +681,19 @@ fn rules_len_distinct(rules: &[ResolvedRule], otherwise: Option<&Path>) -> usize
 }
 
 fn print_details(st: &Stats) {
-    println!("\n=== DETAILS DES CONFLITS ({}) ===", st.skipped);
+    eprintln!("\n=== DETAILS DES CONFLITS ({}) ===", st.skipped);
     if st.conflict_details.is_empty() {
-        println!("Aucun conflit.");
+        eprintln!("Aucun conflit.");
     }
     for (i, d) in st.conflict_details.iter().enumerate() {
-        print!("\n[CONFLIT {}]\n{d}", i + 1);
+        eprint!("\n[CONFLIT {}]\n{d}", i + 1);
     }
-    println!("\n=== DETAILS DES ERREURS ({}) ===", st.errors);
+    eprintln!("\n=== DETAILS DES ERREURS ({}) ===", st.errors);
     if st.error_details.is_empty() {
-        println!("Aucune erreur.");
+        eprintln!("Aucune erreur.");
     }
     for (i, d) in st.error_details.iter().enumerate() {
-        print!("\n[ERREUR {}]\n{d}", i + 1);
+        eprint!("\n[ERREUR {}]\n{d}", i + 1);
     }
 }
 

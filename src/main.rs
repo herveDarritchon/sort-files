@@ -2,6 +2,7 @@ mod cli;
 mod convert;
 mod engine;
 mod matcher;
+mod output;
 mod paths;
 mod report;
 mod scan;
