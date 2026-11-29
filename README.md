@@ -277,7 +277,7 @@ sort-files [options] SOURCE DESTINATION     # équivaut à --source SOURCE --des
 }
 ```
 
-- Clés prises en charge : `source`, `destination`, `rules`, `otherwise`, `dry_run`. Toute autre clé est refusée (clé inconnue). Les autres options ne sont pas encore disponibles dans le fichier.
+- Clés prises en charge : `source`, `destination`, `rules`, `otherwise`, `dry_run`, ainsi que les options de correspondance `ignore_case`, `name_only`, `content_only`, `flat` (booléens, `false` par défaut) et `exclude` (tableau de motifs regex). Elles ont le même effet que `-i`, `--name-only`, `--content-only`, `--flat` et `--exclude`. `name_only` et `content_only` ensemble sont refusés. Toute autre clé est refusée (clé inconnue) ; les autres options ne sont pas encore disponibles dans le fichier.
 - `rules` est un tableau **ordonné** (la première règle satisfaite gagne) ; chaque règle a `pattern`, `folder` et `type` (`rule` par défaut, ou `rule-not`).
 - Les chemins relatifs sont relatifs au **dossier courant**, pas au fichier JSON ; `~` n'est pas développé (le shell ne le fait pas dans un fichier). Les valeurs texte doivent être non vides et sur une seule ligne.
 - JSON invalide, fichier introuvable, clé inconnue ou type erroné : message en français, code de sortie `2`.

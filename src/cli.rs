@@ -451,9 +451,12 @@ pub fn build_config(raw: RawOptions) -> Result<Config, String> {
         return Err("--format json est incompatible avec --dashboard.".into());
     }
     let mode = match (raw.name_only, raw.content_only) {
-        (true, _) => SearchMode::Name,
-        (_, true) => SearchMode::Content,
-        _ => SearchMode::Both,
+        (true, true) => {
+            return Err("--name-only et --content-only sont incompatibles.".into());
+        }
+        (true, false) => SearchMode::Name,
+        (false, true) => SearchMode::Content,
+        (false, false) => SearchMode::Both,
     };
     Ok(Config {
         rules,
@@ -553,6 +556,13 @@ mod tests {
         })
         .unwrap();
         assert_eq!(c.mode, SearchMode::Content);
+        let err = build_config(RawOptions {
+            name_only: true,
+            content_only: true,
+            ..raw()
+        })
+        .unwrap_err();
+        assert_eq!(err, "--name-only et --content-only sont incompatibles.");
     }
 
     #[test]

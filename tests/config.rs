@@ -99,7 +99,10 @@ fn config_errors_are_clear() {
     let sb = sandbox();
     for (json, needle) in [
         ("{", "JSON invalide"),
-        (r#"{"source":"s","flat":true}"#, "clé inconnue « flat »"),
+        (
+            r#"{"source":"s","compress":true}"#,
+            "clé inconnue « compress »",
+        ),
         (r#"{"source":"s","dry_run":"oui"}"#, "booléen"),
         (
             r#"{"source":"s"}"#,
@@ -138,4 +141,123 @@ fn config_is_exclusive() {
             stderr(&out)
         );
     }
+}
+
+#[test]
+fn config_ignore_case() {
+    let sb = sandbox();
+    sb.file("FACTURE.txt", "x");
+    let rules = r#""rules":[{"pattern":"facture","folder":"A"}]"#;
+    let out = run_config(&sb, &json_for(&sb, rules), &[]);
+    assert_eq!(code(&out), 0);
+    assert!(sb.dest_tree().is_empty());
+    assert_eq!(sb.src_tree(), set(&["FACTURE.txt"]));
+
+    let out = run_config(
+        &sb,
+        &json_for(&sb, &format!(r#"{rules},"ignore_case":true"#)),
+        &[],
+    );
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(sb.dest_tree(), set(&["A/", "A/FACTURE.txt"]));
+}
+
+#[test]
+fn config_name_only_and_content_only() {
+    let rules = r#""rules":[{"pattern":"secret","folder":"A"}]"#;
+    // name_only : seul le contenu correspond -> non classé.
+    let sb = sandbox();
+    sb.file("note.txt", "secret");
+    let out = run_config(
+        &sb,
+        &json_for(&sb, &format!(r#"{rules},"name_only":true"#)),
+        &[],
+    );
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert!(sb.dest_tree().is_empty());
+    // sans la clé : classé par le contenu.
+    let out = run_config(&sb, &json_for(&sb, rules), &[]);
+    assert_eq!(code(&out), 0);
+    assert_eq!(sb.dest_tree(), set(&["A/", "A/note.txt"]));
+
+    // content_only : seul le nom correspond -> non classé.
+    let sb = sandbox();
+    sb.file("secret.txt", "rien");
+    let out = run_config(
+        &sb,
+        &json_for(&sb, &format!(r#"{rules},"content_only":true"#)),
+        &[],
+    );
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert!(sb.dest_tree().is_empty());
+    assert_eq!(sb.src_tree(), set(&["secret.txt"]));
+}
+
+#[test]
+fn config_name_only_and_content_only_are_refused() {
+    let sb = sandbox();
+    sb.file("secret.txt", "x");
+    let json = json_for(
+        &sb,
+        r#""rules":[{"pattern":"secret","folder":"A"}],"name_only":true,"content_only":true"#,
+    );
+    let out = run_config(&sb, &json, &[]);
+    assert_ne!(code(&out), 0);
+    assert!(stderr(&out).contains("--name-only et --content-only sont incompatibles"));
+    assert_eq!(sb.src_tree(), set(&["secret.txt"]));
+    assert!(sb.dest_tree().is_empty());
+}
+
+#[test]
+fn config_flat_like_command_line() {
+    let a = sandbox();
+    a.file("sub/facture.txt", "x");
+    let json = json_for(
+        &a,
+        r#""rules":[{"pattern":"facture","folder":"A"}],"flat":true"#,
+    );
+    let out = run_config(&a, &json, &[]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+
+    let b = sandbox();
+    b.file("sub/facture.txt", "x");
+    let out = b.run(&["-r", "facture", "A", "--flat"]);
+    assert_eq!(code(&out), 0);
+    assert_eq!(a.dest_tree(), b.dest_tree());
+    assert_eq!(a.src_tree(), b.src_tree());
+
+    // Sans flat : sous-dossier conservé.
+    let c = sandbox();
+    c.file("sub/facture.txt", "x");
+    let json = json_for(&c, r#""rules":[{"pattern":"facture","folder":"A"}]"#);
+    run_config(&c, &json, &[]);
+    assert_ne!(a.dest_tree(), c.dest_tree());
+}
+
+#[test]
+fn config_exclude() {
+    let sb = sandbox();
+    sb.file("a.tmp", "x")
+        .file("a.txt", "x")
+        .file("skip/b.txt", "x");
+    let json = json_for(
+        &sb,
+        r#""rules":[{"pattern":"a|b","folder":"A"}],"exclude":["\\.tmp$","^skip/"]"#,
+    );
+    let out = run_config(&sb, &json, &[]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(sb.dest_tree(), set(&["A/", "A/a.txt"]));
+    assert!(sb.src_tree().contains("a.tmp"));
+    assert!(sb.src_tree().contains("skip/b.txt"));
+}
+
+#[test]
+fn config_exclude_invalid_regex_matches_command_line() {
+    let sb = sandbox();
+    sb.file("a.txt", "x");
+    let json = json_for(&sb, r#""otherwise":"Z","exclude":["("]"#);
+    let out = run_config(&sb, &json, &[]);
+    assert_ne!(code(&out), 0);
+    assert!(stderr(&out).contains("Expression régulière d'exclusion invalide"));
+    assert_eq!(sb.src_tree(), set(&["a.txt"]));
 }
