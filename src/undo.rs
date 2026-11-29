@@ -71,7 +71,7 @@ struct Totals {
     removed: usize,
 }
 
-fn regular_hash(path: &Path) -> io::Result<Option<String>> {
+pub(crate) fn regular_hash(path: &Path) -> io::Result<Option<String>> {
     match fs::symlink_metadata(path) {
         Ok(m) if m.is_file() => journal::hash_file(path).map(Some),
         Ok(_) => Ok(None),
@@ -80,16 +80,38 @@ fn regular_hash(path: &Path) -> io::Result<Option<String>> {
     }
 }
 
-struct Reporter {
-    json: bool,
-    quiet: bool,
+pub(crate) struct Reporter {
+    pub json: bool,
+    pub quiet: bool,
 }
 
 impl Reporter {
-    fn line(
+    pub(crate) fn line(
         &self,
         action: &str,
         tag: &str,
+        source: &Path,
+        target: &Path,
+        problem: bool,
+        note: &str,
+    ) {
+        let text = if note.is_empty() {
+            format!("[{tag}] {} -> {}", target.display(), source.display())
+        } else {
+            format!(
+                "[{tag}] {} -> {} ({note})",
+                target.display(),
+                source.display()
+            )
+        };
+        self.emit(action, text, source, target, problem, note);
+    }
+
+    /// Sortie commune : JSON sur stdout, sinon texte (problèmes sur stderr).
+    pub(crate) fn emit(
+        &self,
+        action: &str,
+        text: String,
         source: &Path,
         target: &Path,
         problem: bool,
@@ -107,15 +129,6 @@ impl Reporter {
             );
             return;
         }
-        let text = if note.is_empty() {
-            format!("[{tag}] {} -> {}", target.display(), source.display())
-        } else {
-            format!(
-                "[{tag}] {} -> {} ({note})",
-                target.display(),
-                source.display()
-            )
-        };
         if problem {
             eprintln!("{text}");
         } else if !self.quiet {
@@ -124,8 +137,8 @@ impl Reporter {
     }
 }
 
-fn resolve_journal(cfg: &UndoConfig) -> Result<PathBuf, String> {
-    if let Some(j) = &cfg.journal {
+pub(crate) fn resolve_journal(journal: Option<&str>) -> Result<PathBuf, String> {
+    if let Some(j) = journal {
         let p = PathBuf::from(j);
         return if p.is_file() {
             Ok(p)
@@ -139,7 +152,7 @@ fn resolve_journal(cfg: &UndoConfig) -> Result<PathBuf, String> {
 }
 
 pub fn run(cfg: &UndoConfig) -> i32 {
-    let path = match resolve_journal(cfg) {
+    let path = match resolve_journal(cfg.journal.as_deref()) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("Erreur : {e}");

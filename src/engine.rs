@@ -762,7 +762,7 @@ fn suffixed(name: &OsStr, n: usize) -> OsString {
 
 /// Supprime avec `remove_dir` (refuse les dossiers non vides) les dossiers
 /// candidats puis leurs parents, sans jamais remonter jusqu'à `src` inclus.
-fn prune_empty(src: &Path, dirs: &BTreeSet<PathBuf>) -> usize {
+pub(crate) fn prune_empty(src: &Path, dirs: &BTreeSet<PathBuf>) -> usize {
     let mut removed = 0;
     for dir in dirs.iter().rev() {
         let mut cur = dir.as_path();
@@ -910,7 +910,15 @@ pub fn run(
         });
         match j.finish(totals) {
             Ok(()) if json => eprintln!("Journal écrit : {}", j.path.display()),
-            Ok(()) => println!("Journal écrit : {}", j.path.display()),
+            Ok(()) => {
+                println!("Journal écrit : {}", j.path.display());
+                if cfg.keep_originals && st.converted > 0 {
+                    println!(
+                        "Originaux conservés. Pour les supprimer : sort-files clean {}",
+                        j.path.display()
+                    );
+                }
+            }
             Err(e) => {
                 eprintln!("[ERREUR] Écriture du journal impossible : {e}");
                 code = code.max(1);

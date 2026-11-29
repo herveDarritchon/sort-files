@@ -252,6 +252,13 @@ pub fn parse(text: &str) -> Result<Vec<Entry>, String> {
     Ok(entries)
 }
 
+/// `SOURCE` de la ligne `debut` (racine jamais élaguée par `clean`).
+pub fn parse_source(text: &str) -> Option<PathBuf> {
+    let first = text.lines().find(|l| !l.trim().is_empty())?;
+    let v: Value = serde_json::from_str(first).ok()?;
+    v["source"].as_str().map(PathBuf::from)
+}
+
 /// Journal le plus récent d'un dossier (date de modification, puis nom).
 pub fn latest_in(dir: &Path) -> Option<PathBuf> {
     fs::read_dir(dir)
@@ -372,6 +379,13 @@ mod tests {
         assert_eq!(e[0].source, PathBuf::from("/s/a"));
         assert!(!e[0].converted);
         assert_eq!(parse(&sample(r#"{"type":"oper"#)).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn parse_source_reads_header() {
+        let t = r#"{"type":"debut","version":1,"source":"/s"}"#;
+        assert_eq!(parse_source(t), Some(PathBuf::from("/s")));
+        assert_eq!(parse_source("{bad"), None);
     }
 
     #[test]

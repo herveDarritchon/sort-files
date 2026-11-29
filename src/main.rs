@@ -1,3 +1,4 @@
+mod clean;
 mod cli;
 mod convert;
 mod engine;
@@ -22,6 +23,15 @@ fn fail(msg: &str) -> ! {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("clean") {
+        let rest: Vec<String> = std::iter::once(args[0].clone())
+            .chain(args[2..].iter().cloned())
+            .collect();
+        match cli::parse_clean(&rest) {
+            Ok(c) => exit(clean::run(&c)),
+            Err(e) => e.exit(),
+        }
+    }
     if args.get(1).map(String::as_str) == Some("undo") {
         let rest: Vec<String> = std::iter::once(args[0].clone())
             .chain(args[2..].iter().cloned())
