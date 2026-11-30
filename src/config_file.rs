@@ -1,6 +1,6 @@
 //! Lecture d'un fichier de configuration JSON (`--config`) vers des `RawOptions`.
 
-use crate::cli::{Format, Kind, OnConflict, RawOptions, Rule, UndoConfig, text};
+use crate::cli::{CleanConfig, Format, Kind, OnConflict, RawOptions, Rule, UndoConfig, text};
 use serde_json::{Map, Value};
 
 const KEYS: [&str; 21] = [
@@ -26,14 +26,15 @@ const KEYS: [&str; 21] = [
     "hide_unmatched",
     "dashboard",
 ];
-const UNDO_KEYS: [&str; 5] = ["command", "journal", "dry_run", "format", "quiet"];
+const JOURNAL_COMMAND_KEYS: [&str; 5] = ["command", "journal", "dry_run", "format", "quiet"];
 const RULE_KEYS: [&str; 3] = ["pattern", "folder", "type"];
 
-/// Contenu d'un fichier `--config` : un tri, ou l'annulation d'un tri.
+/// Contenu d'un fichier `--config` : un tri, l'annulation d'un tri, ou le nettoyage des originaux.
 #[derive(Debug)]
 pub enum ConfigFile {
     Sort(RawOptions),
     Undo(UndoConfig),
+    Clean(CleanConfig),
 }
 
 pub fn load(path: &str) -> Result<ConfigFile, String> {
@@ -55,18 +56,23 @@ fn parse(content: &str) -> Result<ConfigFile, String> {
     check_keys(&obj, &KEYS, "")?;
     match opt_text(&obj, "command")?.as_deref() {
         None | Some("sort") => parse_sort(&obj).map(ConfigFile::Sort),
-        Some("undo") => parse_undo(&obj).map(ConfigFile::Undo),
+        Some("undo") => parse_journal_command(&obj, "undo").map(ConfigFile::Undo),
+        Some("clean") => parse_journal_command(&obj, "clean").map(ConfigFile::Clean),
         Some(other) => Err(format!(
-            "« command » invalide « {other} » (attendu : sort ou undo)."
+            "« command » invalide « {other} » (attendu : sort, undo ou clean)."
         )),
     }
 }
 
-fn parse_undo(obj: &Map<String, Value>) -> Result<UndoConfig, String> {
-    if let Some(k) = obj.keys().find(|k| !UNDO_KEYS.contains(&k.as_str())) {
+/// `undo` et `clean` partagent les mêmes clés ; `name` sert aux messages d'erreur.
+fn parse_journal_command(obj: &Map<String, Value>, name: &str) -> Result<UndoConfig, String> {
+    if let Some(k) = obj
+        .keys()
+        .find(|k| !JOURNAL_COMMAND_KEYS.contains(&k.as_str()))
+    {
         return Err(format!(
-            "« {k} » n'est pas utilisable avec command « undo » (clés admises : {}).",
-            UNDO_KEYS[1..].join(", ")
+            "« {k} » n'est pas utilisable avec command « {name} » (clés admises : {}).",
+            JOURNAL_COMMAND_KEYS[1..].join(", ")
         ));
     }
     Ok(UndoConfig {
@@ -222,7 +228,7 @@ mod tests {
     fn parse(json: &str) -> Result<RawOptions, String> {
         match super::parse(json)? {
             ConfigFile::Sort(raw) => Ok(raw),
-            ConfigFile::Undo(_) => Err("undo inattendu".into()),
+            _ => Err("commande inattendue".into()),
         }
     }
 
@@ -233,7 +239,14 @@ mod tests {
     fn undo(json: &str) -> UndoConfig {
         match super::parse(json).unwrap() {
             ConfigFile::Undo(u) => u,
-            ConfigFile::Sort(_) => panic!("tri inattendu"),
+            other => panic!("undo attendu : {other:?}"),
+        }
+    }
+
+    fn clean(json: &str) -> CleanConfig {
+        match super::parse(json).unwrap() {
+            ConfigFile::Clean(c) => c,
+            other => panic!("clean attendu : {other:?}"),
         }
     }
 
@@ -439,14 +452,54 @@ mod tests {
     }
 
     #[test]
+    fn clean_command() {
+        let c = clean(r#"{"command":"clean"}"#);
+        assert!(c.journal.is_none() && !c.dry_run && !c.quiet);
+        assert_eq!(c.format, Format::Text);
+        let c = clean(
+            r#"{"command":"clean","journal":"j.jsonl","dry_run":true,"format":"json","quiet":true}"#,
+        );
+        assert_eq!(c.journal.as_deref(), Some("j.jsonl"));
+        assert!(c.dry_run && c.quiet);
+        assert_eq!(c.format, Format::Json);
+    }
+
+    #[test]
+    fn clean_command_errors() {
+        for key in [
+            "source",
+            "rules",
+            "compress",
+            "on_conflict",
+            "verbose",
+            "report",
+        ] {
+            let e = err(&format!(r#"{{"command":"clean","{key}":1}}"#));
+            assert!(
+                e.contains(&format!(
+                    "« {key} » n'est pas utilisable avec command « clean »"
+                )),
+                "{e}"
+            );
+            assert!(e.contains("journal, dry_run, format, quiet"), "{e}");
+        }
+        assert!(err(r#"{"command":"clean","couleur":1}"#).starts_with("clé inconnue « couleur »"));
+        assert!(err(r#"{"command":"clean","format":"yaml"}"#).contains("attendu : text ou json"));
+        assert!(
+            err(r#"{"command":"clean","quiet":"oui"}"#).contains("« quiet » doit être un booléen")
+        );
+        assert!(err(r#"{"command":"clean","journal":""}"#).contains("« journal » : "));
+    }
+
+    #[test]
     fn command_errors() {
-        for bad in ["clean", "Undo"] {
+        for bad in ["purge", "Clean", "Undo"] {
             let e = err(&format!(r#"{{"command":"{bad}"}}"#));
             assert!(
                 e.contains(&format!("« command » invalide « {bad} »")),
                 "{e}"
             );
-            assert!(e.contains("attendu : sort ou undo"), "{e}");
+            assert!(e.contains("attendu : sort, undo ou clean"), "{e}");
         }
         assert!(err(r#"{"command":3}"#).contains("« command » doit être une chaîne"));
     }

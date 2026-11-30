@@ -29,8 +29,8 @@ symboliques ne sont pas suivis. Après un déplacement réel, les dossiers d'ori
 vidés par le tri sont supprimés (jamais SOURCE, jamais un dossier non vide).
 --config FICHIER lance le tri décrit par un fichier JSON, sans autre option. Clés : source,
 destination, rules (tableau ordonné de {\"pattern\", \"folder\", \"type\": \"rule\"|\"rule-not\"}),
-otherwise, dry_run et les autres options (voir le README) ; \"command\": \"undo\" annule un tri
-(clés : journal, dry_run, format, quiet) ; chemins relatifs au dossier courant.
+otherwise, dry_run et les autres options (voir le README) ; \"command\": \"undo\" annule un tri,
+\"clean\" supprime les originaux conservés (clés : journal, dry_run, format, quiet) ; chemins relatifs au dossier courant.
 Les fichiers existants ne sont jamais volontairement écrasés.
 SOURCE et les dossiers cibles ne doivent pas être imbriqués.
 Les contenus binaires (PDF, Office, images, etc.) ne sont pas extraits.
@@ -317,6 +317,7 @@ pub enum Parsed {
     Run(Box<Config>),
     Completions(Shell),
     Undo(UndoConfig),
+    Clean(CleanConfig),
 }
 
 pub fn command() -> Command {
@@ -346,6 +347,7 @@ pub fn parse_from(args: &[String]) -> Result<Parsed, clap::Error> {
             .and_then(|file| match file {
                 ConfigFile::Sort(raw) => build_config(raw).map(|c| Parsed::Run(Box::new(c))),
                 ConfigFile::Undo(undo) => Ok(Parsed::Undo(undo)),
+                ConfigFile::Clean(clean) => Ok(Parsed::Clean(clean)),
             })
             .map_err(|msg| cmd.error(ErrorKind::ValueValidation, msg));
     }
