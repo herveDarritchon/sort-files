@@ -706,11 +706,11 @@ fn config_undo_refuses_sort_keys_and_unknown_command() {
         assert!(stderr(&out).contains(needle), "{extra}: {}", stderr(&out));
     }
     let f = sb.tmp.path().join("bad.json");
-    write(&f, br#"{"command":"clean"}"#);
+    write(&f, br#"{"command":"purge"}"#);
     let out = run_in(sb.tmp.path(), &["--config", f.to_str().unwrap()]);
     assert_eq!(code(&out), 2);
     assert!(
-        stderr(&out).contains("attendu : sort ou undo"),
+        stderr(&out).contains("attendu : sort, undo ou clean"),
         "{}",
         stderr(&out)
     );
@@ -722,6 +722,105 @@ fn config_undo_missing_journal_exits_2_like_command_line() {
     let sb = sandbox();
     let out = run_undo_config(&sb, r#","journal":"absent.jsonl""#);
     let cli = run_in(sb.tmp.path(), &["undo", "absent.jsonl"]);
+    assert_eq!(code(&out), 2);
+    assert_eq!(code(&out), code(&cli));
+    assert_eq!(stderr(&out), stderr(&cli));
+}
+
+fn run_clean_config(sb: &Sandbox, extra: &str) -> std::process::Output {
+    let f = sb.tmp.path().join("clean.json");
+    write(&f, format!(r#"{{"command":"clean"{extra}}}"#).as_bytes());
+    run_in(sb.tmp.path(), &["--config", f.to_str().unwrap()])
+}
+
+#[test]
+fn config_clean_ignores_plain_moves() {
+    // Sans outils : un simple déplacement n'est jamais supprimé par clean.
+    let sb = sandbox();
+    sb.file("a.txt", "alpha");
+    let json = json_for(
+        &sb,
+        r#""rules":[{"pattern":"txt","folder":"T"}],"journal":"run.jsonl""#,
+    );
+    assert_eq!(code(&run_config(&sb, &json, &[])), 0);
+    let out = run_clean_config(&sb, r#","journal":"run.jsonl""#);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    assert_eq!(sb.dest_tree(), set(&["T/", "T/a.txt"]));
+    assert_eq!(sb.src_tree(), set(&[]));
+}
+
+#[test]
+fn config_clean_without_journal_uses_latest_and_supports_dry_run_json_quiet() {
+    let sb = sandbox();
+    sb.file("a.txt", "alpha");
+    let json = json_for(&sb, r#""rules":[{"pattern":"txt","folder":"T"}]"#);
+    assert_eq!(code(&run_config(&sb, &json, &[])), 0);
+    for extra in [r#","dry_run":true"#, r#","quiet":true"#] {
+        let out = run_clean_config(&sb, extra);
+        assert_eq!(code(&out), 0, "{extra}: {}{}", stdout(&out), stderr(&out));
+    }
+    let out = run_clean_config(&sb, r#","format":"json""#);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    for l in stdout(&out).lines() {
+        serde_json::from_str::<serde_json::Value>(l).unwrap_or_else(|e| panic!("{l:?} : {e}"));
+    }
+}
+
+#[test]
+fn config_clean_after_keep_originals_deletes_originals() {
+    if !tool_available("cwebp", "-version") || !tool_available("ffmpeg", "-version") {
+        eprintln!("SKIP : cwebp/ffmpeg absents");
+        return;
+    }
+    let sb = sandbox();
+    let ok = std::process::Command::new("ffmpeg")
+        .args(["-v", "quiet", "-f", "lavfi", "-i", "color=c=red:s=256x256"])
+        .args(["-frames:v", "1"])
+        .arg(sb.src.join("p.png"))
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "génération du PNG de test");
+    let json = json_for(
+        &sb,
+        r#""rules":[{"pattern":"p","folder":"I"}],"compress":true,"keep_originals":true,"journal":"run.jsonl""#,
+    );
+    let out = run_config(&sb, &json, &[]);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    assert!(sb.src.join("p.png").exists());
+
+    let out = run_clean_config(&sb, r#","journal":"run.jsonl""#);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    assert!(
+        stdout(&out).contains("1 originaux supprimés"),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(sb.src_tree(), set(&[]));
+    assert!(sb.dest.join("I/p.webp").exists());
+}
+
+#[test]
+fn config_clean_refuses_sort_keys() {
+    let sb = sandbox();
+    sb.file("a.txt", "x");
+    for extra in [r#","source":"s""#, r#","compress":true"#] {
+        let out = run_clean_config(&sb, extra);
+        assert_eq!(code(&out), 2, "{extra}: {}", stderr(&out));
+        assert!(
+            stderr(&out).contains("n'est pas utilisable avec command « clean »"),
+            "{extra}: {}",
+            stderr(&out)
+        );
+    }
+    assert_eq!(sb.src_tree(), set(&["a.txt"]));
+}
+
+#[test]
+fn config_clean_missing_journal_exits_2_like_command_line() {
+    let sb = sandbox();
+    let out = run_clean_config(&sb, r#","journal":"absent.jsonl""#);
+    let cli = run_in(sb.tmp.path(), &["clean", "absent.jsonl"]);
     assert_eq!(code(&out), 2);
     assert_eq!(code(&out), code(&cli));
     assert_eq!(stderr(&out), stderr(&cli));

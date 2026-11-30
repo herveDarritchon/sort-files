@@ -50,6 +50,7 @@ fn main() {
             return;
         }
         Ok(Parsed::Undo(c)) => exit(undo::run(&c)),
+        Ok(Parsed::Clean(c)) => exit(clean::run(&c)),
         Err(e) => e.exit(),
     };
 
