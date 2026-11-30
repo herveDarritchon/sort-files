@@ -1,9 +1,9 @@
 //! Lecture d'un fichier de configuration JSON (`--config`) vers des `RawOptions`.
 
-use crate::cli::{Kind, RawOptions, Rule, text};
+use crate::cli::{Kind, OnConflict, RawOptions, Rule, text};
 use serde_json::{Map, Value};
 
-const KEYS: [&str; 12] = [
+const KEYS: [&str; 13] = [
     "source",
     "destination",
     "rules",
@@ -16,6 +16,7 @@ const KEYS: [&str; 12] = [
     "exclude",
     "compress",
     "keep_originals",
+    "on_conflict",
 ];
 const RULE_KEYS: [&str; 3] = ["pattern", "folder", "type"];
 
@@ -49,6 +50,16 @@ fn parse(content: &str) -> Result<RawOptions, String> {
     raw.flat = bool_field(&obj, "flat")?;
     raw.compress = bool_field(&obj, "compress")?;
     raw.keep_originals = bool_field(&obj, "keep_originals")?;
+    raw.on_conflict = match opt_text(&obj, "on_conflict")?.as_deref() {
+        None | Some("skip") => OnConflict::Skip,
+        Some("rename") => OnConflict::Rename,
+        Some("overwrite-older") => OnConflict::OverwriteOlder,
+        Some(other) => {
+            return Err(format!(
+                "« on_conflict » invalide « {other} » (attendu : skip, rename ou overwrite-older)."
+            ));
+        }
+    };
     if let Some(v) = obj.get("exclude") {
         let items = v
             .as_array()
@@ -208,10 +219,35 @@ mod tests {
     }
 
     #[test]
+    fn on_conflict_option() {
+        assert_eq!(
+            parse(r#"{"source":"s"}"#).unwrap().on_conflict,
+            OnConflict::Skip
+        );
+        for (v, want) in [
+            ("skip", OnConflict::Skip),
+            ("rename", OnConflict::Rename),
+            ("overwrite-older", OnConflict::OverwriteOlder),
+        ] {
+            let r = parse(&format!(r#"{{"on_conflict":"{v}"}}"#)).unwrap();
+            assert_eq!(r.on_conflict, want);
+        }
+        for bad in ["Skip", "overwrite"] {
+            let e = err(&format!(r#"{{"on_conflict":"{bad}"}}"#));
+            assert!(
+                e.contains(&format!("« on_conflict » invalide « {bad} »")),
+                "{e}"
+            );
+            assert!(e.contains("skip, rename ou overwrite-older"), "{e}");
+        }
+        assert!(err(r#"{"on_conflict":3}"#).contains("« on_conflict » doit être une chaîne"));
+    }
+
+    #[test]
     fn errors() {
         assert!(err("{").starts_with("JSON invalide :"));
         assert_eq!(err("[]"), "l'objet JSON racine est attendu.");
-        assert!(err(r#"{"on_conflict":"skip"}"#).starts_with("clé inconnue « on_conflict »"));
+        assert!(err(r#"{"journal":"j"}"#).starts_with("clé inconnue « journal »"));
         assert!(
             err(r#"{"rules":[{"pattern":"a","folder":"A","x":1}]}"#)
                 .starts_with("clé inconnue « rules[1].x »")
