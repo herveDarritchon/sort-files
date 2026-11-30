@@ -324,6 +324,17 @@ pub fn command() -> Command {
     Cli::command()
 }
 
+/// Définitions clap de `undo` et `clean` : pour le test de parité avec les clés JSON.
+#[cfg(test)]
+pub fn undo_command() -> Command {
+    UndoCli::command()
+}
+
+#[cfg(test)]
+pub fn clean_command() -> Command {
+    CleanCli::command()
+}
+
 /// `args[0]` est le nom du programme. Les erreurs clap s'affichent via `exit()`.
 pub fn parse_from(args: &[String]) -> Result<Parsed, clap::Error> {
     let mut cmd = Cli::command();

@@ -246,7 +246,7 @@ sort-files -s ~/Downloads -r facture Factures --flat --on-conflict rename
 | `-c, --compress` | | Convertit images en WebP et audio en OGG. Voir [§7](#7-compression---compress). |
 | `--keep-originals` | | Avec `--compress` : conserve l'original à sa place (aucune économie d'espace) ; la conversion devient annulable par `undo`. Voir [§7](#7-compression---compress). |
 | `--report` | `FICHIER` | Écrit le rapport d'exécution en JSON. Voir [§8](#8-rapport-dexécution). |
-| `--config` | `FICHIER` | Lance le tri décrit par un fichier JSON (voir [§4.1](#41-fichier-de-configuration---config)). **Exclusif** : refusé avec toute autre option ou argument. |
+| `--config` | `FICHIER` | Lance le tri (ou `undo`, `clean`) décrit par un fichier JSON (voir [§4.1](#41-fichier-json---config)). **Exclusif** : refusé avec toute autre option ou argument. |
 | `clean` | `[JOURNAL]` | Sous-commande : supprime les originaux conservés par `--keep-originals`. Voir [§8.7](#87-supprimer-les-originaux-conservés-sort-files-clean). |
 | `undo` | `[JOURNAL]` | Sous-commande : annule une exécution à partir de son journal. Voir [§8.6](#86-annuler-un-tri-sort-files-undo). |
 | `--completions` | `SHELL` | Affiche le script de complétion et quitte. |
@@ -260,9 +260,11 @@ Ancienne syntaxe, toujours acceptée :
 sort-files [options] SOURCE DESTINATION     # équivaut à --source SOURCE --destination DESTINATION
 ```
 
-### 4.1 Fichier de configuration (`--config`)
+### 4.1 Fichier JSON (`--config`)
 
-`sort-files --config tri.json` exécute le tri décrit par le fichier, avec les mêmes validations que la ligne de commande. `--config` ne se combine avec **aucune** autre option ni argument (code `2`).
+`sort-files --config tri.json` exécute l'action décrite par le fichier, avec les mêmes validations que la ligne de commande. `--config` ne se combine avec **aucune** autre option ni argument (code `2`). Chaque option de la ligne de commande a sa clé JSON (voir le tableau ci-dessous) ; un test automatique garantit cette parité.
+
+**Tri** (`command` absent ou `"sort"`) — exemple complet :
 
 ```json
 {
@@ -273,20 +275,73 @@ sort-files [options] SOURCE DESTINATION     # équivaut à --source SOURCE --des
     { "pattern": "facture", "folder": "Admin/Factures" }
   ],
   "otherwise": "A_trier",
-  "dry_run": true
+  "dry_run": false,
+  "ignore_case": true,
+  "name_only": false,
+  "content_only": false,
+  "flat": false,
+  "exclude": ["\\.tmp$", "^cache/"],
+  "compress": true,
+  "keep_originals": true,
+  "on_conflict": "rename",
+  "report": "rapports/tri.json",
+  "journal": "tri.jsonl",
+  "verbose": 1,
+  "quiet": false,
+  "hide_unmatched": false,
+  "dashboard": false,
+  "format": "text"
 }
 ```
 
-- Clés prises en charge : `source`, `destination`, `rules`, `otherwise`, `dry_run`, ainsi que les options de correspondance `ignore_case`, `name_only`, `content_only`, `flat` (booléens, `false` par défaut) et `exclude` (tableau de motifs regex), ainsi que les options de conversion `compress` et `keep_originals` (booléens, `false` par défaut), `on_conflict` (`skip` par défaut, `rename` ou `overwrite-older` ; casse respectée, autre valeur refusée), `report` et `journal` (chemins ; les chemins relatifs sont relatifs au dossier courant), ainsi que les options d'affichage `verbose` (entier de 0 à 255 : `1` = `-v`, `2` = `-vv`), `quiet`, `hide_unmatched` (= `-q`, à ne pas confondre avec `quiet`) et `dashboard` (booléens) et `format` (`text` par défaut ou `json`). Elles ont le même effet que `-i`, `--name-only`, `--content-only`, `--flat`, `--exclude`, `--compress`, `--keep-originals`, `--on-conflict`, `--report`, `--journal`, `-v`, `--quiet`, `-q`, `-p` et `--format` (mêmes validations de chemin, code `2` si refusé). `verbose` avec `quiet`, et `format: "json"` avec `dashboard`, sont refusés comme en ligne de commande. `name_only` et `content_only` ensemble sont refusés ; `keep_originals` sans `compress` aussi (comme en ligne de commande, code `2`). Toute autre clé est refusée (clé inconnue).
-- `command` choisit l'action : `sort` (défaut), `undo` ou `clean` (autre valeur refusée). Avec `"command": "undo"`, le fichier agit comme [`sort-files undo`](#86-annuler-un-tri-sort-files-undo) et n'accepte que `journal` (journal **à lire** ; absent = le plus récent, comme en ligne de commande), `dry_run`, `format` et `quiet`. Toute clé propre au tri (`source`, `rules`, `compress`…) est refusée avec `undo` et `clean` (code `2`). `"command": "clean"` agit comme [`sort-files clean`](#87-supprimer-les-originaux-conservés-sort-files-clean) avec les mêmes clés que `undo` (`journal`, `dry_run`, `format`, `quiet`).
+**Annuler un tri** (`"command": "undo"`) — agit comme [`sort-files undo`](#86-annuler-un-tri-sort-files-undo) :
 
-  ```json
-  { "command": "undo", "journal": "tri.jsonl", "dry_run": true }
-  ```
+```json
+{ "command": "undo", "journal": "tri.jsonl", "dry_run": true, "format": "text", "quiet": false }
+```
 
-  Avec `sort`, `journal` désigne au contraire le journal **à écrire**.
-- `rules` est un tableau **ordonné** (la première règle satisfaite gagne) ; chaque règle a `pattern`, `folder` et `type` (`rule` par défaut, ou `rule-not`).
+**Supprimer les originaux conservés** (`"command": "clean"`) — agit comme [`sort-files clean`](#87-supprimer-les-originaux-conservés-sort-files-clean), mêmes clés que `undo` :
+
+```json
+{ "command": "clean", "journal": "tri.jsonl", "dry_run": true, "format": "text", "quiet": false }
+```
+
+Avec `undo` et `clean`, `journal` désigne le journal **à lire** (absent = le plus récent, comme en ligne de commande) ; avec le tri, c'est le journal **à écrire**.
+
+#### Correspondance option CLI / clé JSON
+
+| Option CLI | Clé JSON | Valeur | Remarque |
+|---|---|---|---|
+| (sous-commande `undo`, `clean`) | `command` | `sort` (défaut), `undo`, `clean` | Autre valeur refusée. |
+| `-s, --source` | `source` | texte | |
+| `-d, --destination` | `destination` | texte | |
+| `-r, --rule` / `--rule-not` | `rules` | tableau **ordonné** de `{ "pattern", "folder", "type" }` | `type` : `rule` (défaut) ou `rule-not` ; la première règle satisfaite gagne. |
+| `--otherwise` | `otherwise` | texte | |
+| `-n, --dry-run` | `dry_run` | booléen | Aussi valable avec `undo` et `clean`. |
+| `-i, --ignore-case` | `ignore_case` | booléen | |
+| `--name-only` | `name_only` | booléen | Refusé avec `content_only`. |
+| `--content-only` | `content_only` | booléen | Refusé avec `name_only`. |
+| `--flat` | `flat` | booléen | |
+| `--exclude` | `exclude` | tableau de motifs regex | Ordre conservé. |
+| `-c, --compress` | `compress` | booléen | |
+| `--keep-originals` | `keep_originals` | booléen | Exige `compress` (code `2` sinon). |
+| `--on-conflict` | `on_conflict` | `skip` (défaut), `rename`, `overwrite-older` | Casse respectée. |
+| `--report` | `report` | chemin | Mêmes validations de chemin que la CLI. |
+| `--journal` | `journal` | chemin | Mêmes validations que la CLI (tri) ; journal à lire (`undo`, `clean`). |
+| `-v, -vv` | `verbose` | entier de 0 à 255 | `1` = `-v`, `2` = `-vv` ; refusé avec `quiet`. |
+| `--quiet` | `quiet` | booléen | Distinct de `hide_unmatched`. Aussi valable avec `undo` et `clean`. |
+| `-q, --hide-unmatched` | `hide_unmatched` | booléen | Distinct de `quiet`. |
+| `-p, --dashboard` | `dashboard` | booléen | Refusé avec `format: "json"`. |
+| `--format` | `format` | `text` (défaut), `json` | Aussi valable avec `undo` et `clean`. |
+
+Sans équivalent JSON : `--config` lui-même, `--completions`, `-h, --help` et l'ancienne syntaxe `SOURCE DESTINATION` (remplacée par `source` et `destination`).
+
+#### Règles de validation
+
+- Les booléens valent `false` par défaut ; une valeur du mauvais type est refusée.
+- Toute clé inconnue est refusée. Avec `undo` ou `clean`, une clé propre au tri (`source`, `rules`, `compress`…) est refusée avec un message dédié.
 - Les chemins relatifs sont relatifs au **dossier courant**, pas au fichier JSON ; `~` n'est pas développé (le shell ne le fait pas dans un fichier). Les valeurs texte doivent être non vides et sur une seule ligne.
+- Les combinaisons interdites en ligne de commande le sont aussi dans le fichier (`name_only` + `content_only`, `keep_originals` sans `compress`, `verbose` + `quiet`, `format: "json"` + `dashboard`).
 - JSON invalide, fichier introuvable, clé inconnue ou type erroné : message en français, code de sortie `2`.
 
 ---

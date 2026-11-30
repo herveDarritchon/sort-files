@@ -536,4 +536,121 @@ mod tests {
                 .starts_with("Fichier de configuration introuvable :")
         );
     }
+
+    /// Parité CLI → JSON : (id clap de l'option, clé JSON, valeur d'exemple non par défaut).
+    /// Une nouvelle option CLI doit ajouter une ligne ici, donc une clé JSON.
+    const PARITY: [(&str, &str, &str); 21] = [
+        ("source", "source", r#""s""#),
+        ("destination", "destination", r#""d""#),
+        ("otherwise", "otherwise", r#""o""#),
+        ("dry_run", "dry_run", "true"),
+        ("rule", "rules", r#"[{"pattern":"a","folder":"A"}]"#),
+        (
+            "rule_not",
+            "rules",
+            r#"[{"pattern":"a","folder":"A","type":"rule-not"}]"#,
+        ),
+        ("ignore_case", "ignore_case", "true"),
+        ("hide_unmatched", "hide_unmatched", "true"),
+        ("dashboard", "dashboard", "true"),
+        ("name_only", "name_only", "true"),
+        ("content_only", "content_only", "true"),
+        ("flat", "flat", "true"),
+        ("compress", "compress", "true"),
+        ("keep_originals", "keep_originals", "true"),
+        ("report", "report", r#""r.json""#),
+        ("verbose", "verbose", "1"),
+        ("quiet", "quiet", "true"),
+        ("format", "format", r#""json""#),
+        ("exclude", "exclude", r#"["x"]"#),
+        ("on_conflict", "on_conflict", r#""rename""#),
+        ("journal", "journal", r#""j.jsonl""#),
+    ];
+
+    /// Options CLI sans clé JSON, par nature.
+    const EXEMPT: [(&str, &str); 4] = [
+        ("help", "aide"),
+        ("config", "un fichier ne peut pas en charger un autre"),
+        ("completions", "n'exécute aucun tri"),
+        (
+            "positional",
+            "ancienne syntaxe, couverte par source/destination",
+        ),
+    ];
+
+    #[test]
+    fn every_cli_option_has_a_json_key() {
+        for arg in crate::cli::command().get_arguments() {
+            let id = arg.get_id().as_str();
+            if EXEMPT.iter().any(|(e, _)| *e == id) {
+                continue;
+            }
+            assert!(
+                PARITY.iter().any(|(c, _, _)| *c == id),
+                "option --{id} sans clé JSON : ajouter la clé au chargeur, une ligne dans PARITY et la documenter (README §4.1)"
+            );
+        }
+    }
+
+    #[test]
+    fn every_parity_key_is_read_by_the_loader() {
+        let default = format!("{:?}", RawOptions::default());
+        for (_, key, sample) in PARITY {
+            let raw = parse(&format!(r#"{{"{key}":{sample}}}"#))
+                .unwrap_or_else(|e| panic!("clé « {key} » refusée : {e}"));
+            assert_ne!(
+                format!("{raw:?}"),
+                default,
+                "la clé « {key} » est acceptée mais sans effet"
+            );
+        }
+    }
+
+    #[test]
+    fn no_json_key_without_cli_counterpart() {
+        for key in KEYS.iter().filter(|k| **k != "command") {
+            let covered = *key == "journal" || PARITY.iter().any(|(_, k, _)| k == key);
+            assert!(
+                covered,
+                "clé JSON « {key} » absente de PARITY (aucune option CLI ?)"
+            );
+        }
+    }
+
+    #[test]
+    fn undo_and_clean_options_have_a_json_key() {
+        for (name, cmd) in [
+            ("undo", crate::cli::undo_command()),
+            ("clean", crate::cli::clean_command()),
+        ] {
+            for arg in cmd.get_arguments() {
+                let id = arg.get_id().as_str();
+                if id == "help" {
+                    continue;
+                }
+                assert!(
+                    JOURNAL_COMMAND_KEYS.contains(&id),
+                    "option « {id} » de `{name}` sans clé JSON"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn readme_documents_every_json_key() {
+        let readme = include_str!("../README.md");
+        let start = readme.find("### 4.1 ").expect("section 4.1 du README");
+        let end = readme[start..]
+            .find("\n---")
+            .map_or(readme.len(), |e| start + e);
+        let section = &readme[start..end];
+        let mut keys: Vec<&str> = KEYS.to_vec();
+        keys.sort_unstable();
+        for key in keys {
+            assert!(
+                section.contains(&format!("`{key}`")),
+                "clé « {key} » non documentée dans README §4.1"
+            );
+        }
+    }
 }

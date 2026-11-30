@@ -825,3 +825,14 @@ fn config_clean_missing_journal_exits_2_like_command_line() {
     assert_eq!(code(&out), code(&cli));
     assert_eq!(stderr(&out), stderr(&cli));
 }
+
+#[test]
+fn help_mentions_config_file_mode() {
+    let sb = sandbox();
+    let out = run_in(sb.tmp.path(), &["--help"]);
+    assert_eq!(code(&out), 0);
+    let h = stdout(&out);
+    for needle in ["--config", "command", "undo", "clean"] {
+        assert!(h.contains(needle), "{needle} absent de l'aide");
+    }
+}
