@@ -100,8 +100,8 @@ fn config_errors_are_clear() {
     for (json, needle) in [
         ("{", "JSON invalide"),
         (
-            r#"{"source":"s","journal":"j"}"#,
-            "clé inconnue « journal »",
+            r#"{"source":"s","format":"json"}"#,
+            "clé inconnue « format »",
         ),
         (r#"{"source":"s","dry_run":"oui"}"#, "booléen"),
         (
@@ -410,4 +410,108 @@ fn config_on_conflict_unknown_value_is_refused() {
     );
     assert_eq!(sb.src_tree(), set(&["a.txt"]));
     assert_eq!(read_dest(&sb, "T/a.txt"), "old");
+}
+
+#[test]
+fn config_report_like_command_line() {
+    let a = sandbox();
+    a.file("facture.txt", "x").file("autre.bin", "x");
+    let json = json_for(
+        &a,
+        r#""rules":[{"pattern":"facture","folder":"A"}],"otherwise":"Reste","report":"rapport.json""#,
+    );
+    let out = run_config(&a, &json, &[]);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    // Chemin relatif : créé dans le dossier courant (sb.tmp).
+    let rep: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(a.tmp.path().join("rapport.json")).unwrap()).unwrap();
+
+    let b = sandbox();
+    b.file("facture.txt", "x").file("autre.bin", "x");
+    let path = b.tmp.path().join("cli.json");
+    let out = b.run(&[
+        "-r",
+        "facture",
+        "A",
+        "--otherwise",
+        "Reste",
+        "--report",
+        path.to_str().unwrap(),
+    ]);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    let cli: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(rep["totaux"], cli["totaux"]);
+    assert_eq!(a.dest_tree(), b.dest_tree());
+}
+
+#[test]
+fn config_journal_is_written_where_asked_and_undoable() {
+    let sb = sandbox();
+    sb.file("a.txt", "x");
+    let json = json_for(
+        &sb,
+        r#""rules":[{"pattern":"a","folder":"T"}],"journal":"run.jsonl""#,
+    );
+    let out = run_config(&sb, &json, &[]);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    let j = sb.tmp.path().join("run.jsonl");
+    assert!(j.is_file());
+    assert_eq!(sb.src_tree(), set(&[]));
+    let out = run_in(sb.tmp.path(), &["undo", j.to_str().unwrap()]);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    assert_eq!(sb.src_tree(), set(&["a.txt"]));
+}
+
+#[test]
+fn config_journal_is_not_written_in_dry_run() {
+    let sb = sandbox();
+    sb.file("a.txt", "x");
+    let json = json_for(
+        &sb,
+        r#""rules":[{"pattern":"a","folder":"T"}],"dry_run":true,"journal":"run.jsonl""#,
+    );
+    let out = run_config(&sb, &json, &[]);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    assert!(!sb.tmp.path().join("run.jsonl").exists());
+    assert_eq!(sb.src_tree(), set(&["a.txt"]));
+}
+
+#[test]
+fn config_report_and_journal_paths_are_refused_like_command_line() {
+    for (key, extra, needle) in [
+        ("report", "existing", "Le fichier de rapport existe déjà"),
+        ("report", "no_dir/r.json", "Dossier du rapport inexistant"),
+        ("journal", "existing", "existe déjà"),
+        ("journal", "no_dir/j.jsonl", "Dossier du journal inexistant"),
+    ] {
+        let sb = sandbox();
+        sb.file("a.txt", "x");
+        write(&sb.tmp.path().join("existing"), b"x");
+        let json = json_for(
+            &sb,
+            &format!(r#""rules":[{{"pattern":"a","folder":"T"}}],"{key}":"{extra}""#),
+        );
+        let out = run_config(&sb, &json, &[]);
+        assert_eq!(code(&out), 2, "{key} {extra}: {}", stderr(&out));
+        assert!(
+            stderr(&out).contains(needle),
+            "{key} {extra}: {}",
+            stderr(&out)
+        );
+        assert_eq!(sb.src_tree(), set(&["a.txt"]));
+    }
+    // Dans SOURCE : refusé.
+    let sb = sandbox();
+    sb.file("a.txt", "x");
+    let inside = sb.src.join("j.jsonl");
+    let json = json_for(
+        &sb,
+        &format!(
+            r#""rules":[{{"pattern":"a","folder":"T"}}],"journal":{:?}"#,
+            inside.to_str().unwrap()
+        ),
+    );
+    let out = run_config(&sb, &json, &[]);
+    assert_eq!(code(&out), 2, "{}", stderr(&out));
+    assert!(stderr(&out).contains("ne doit pas être dans SOURCE"));
 }

@@ -3,7 +3,7 @@
 use crate::cli::{Kind, OnConflict, RawOptions, Rule, text};
 use serde_json::{Map, Value};
 
-const KEYS: [&str; 13] = [
+const KEYS: [&str; 15] = [
     "source",
     "destination",
     "rules",
@@ -17,6 +17,8 @@ const KEYS: [&str; 13] = [
     "compress",
     "keep_originals",
     "on_conflict",
+    "report",
+    "journal",
 ];
 const RULE_KEYS: [&str; 3] = ["pattern", "folder", "type"];
 
@@ -60,6 +62,8 @@ fn parse(content: &str) -> Result<RawOptions, String> {
             ));
         }
     };
+    raw.report = opt_text(&obj, "report")?;
+    raw.journal = opt_text(&obj, "journal")?;
     if let Some(v) = obj.get("exclude") {
         let items = v
             .as_array()
@@ -244,10 +248,30 @@ mod tests {
     }
 
     #[test]
+    fn report_and_journal() {
+        let r = parse(r#"{"source":"s"}"#).unwrap();
+        assert!(r.report.is_none() && r.journal.is_none());
+        let r = parse(r#"{"report":"r.json","journal":"j.jsonl"}"#).unwrap();
+        assert_eq!(r.report.as_deref(), Some("r.json"));
+        assert_eq!(r.journal.as_deref(), Some("j.jsonl"));
+        for key in ["report", "journal"] {
+            assert!(
+                err(&format!(r#"{{"{key}":3}}"#))
+                    .contains(&format!("« {key} » doit être une chaîne"))
+            );
+            assert!(
+                err(&format!(r#"{{"{key}":""}}"#))
+                    .contains(&format!("« {key} » : La chaîne ne doit pas être vide."))
+            );
+            assert!(err(&format!(r#"{{"{key}":"a\nb"}}"#)).contains("multilignes"));
+        }
+    }
+
+    #[test]
     fn errors() {
         assert!(err("{").starts_with("JSON invalide :"));
         assert_eq!(err("[]"), "l'objet JSON racine est attendu.");
-        assert!(err(r#"{"journal":"j"}"#).starts_with("clé inconnue « journal »"));
+        assert!(err(r#"{"format":"json"}"#).starts_with("clé inconnue « format »"));
         assert!(
             err(r#"{"rules":[{"pattern":"a","folder":"A","x":1}]}"#)
                 .starts_with("clé inconnue « rules[1].x »")
