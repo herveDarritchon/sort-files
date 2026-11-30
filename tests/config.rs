@@ -607,3 +607,122 @@ fn config_forbidden_display_combinations_are_refused() {
         assert!(sb.dest_tree().is_empty());
     }
 }
+
+fn run_undo_config(sb: &Sandbox, extra: &str) -> std::process::Output {
+    let f = sb.tmp.path().join("undo.json");
+    write(&f, format!(r#"{{"command":"undo"{extra}}}"#).as_bytes());
+    run_in(sb.tmp.path(), &["--config", f.to_str().unwrap()])
+}
+
+#[test]
+fn config_undo_roundtrip_with_explicit_journal() {
+    let sb = sandbox();
+    sb.file("a.txt", "alpha").file("sub/b.txt", "beta");
+    let before = sb.src_tree();
+    let json = json_for(
+        &sb,
+        r#""rules":[{"pattern":"txt","folder":"T"}],"journal":"run.jsonl""#,
+    );
+    let out = run_config(&sb, &json, &[]);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    assert_eq!(sb.src_tree(), set(&[]));
+
+    let out = run_undo_config(&sb, r#","journal":"run.jsonl""#);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    assert_eq!(sb.src_tree(), before);
+}
+
+#[test]
+fn config_undo_without_journal_uses_latest() {
+    let sb = sandbox();
+    sb.file("a.txt", "alpha");
+    let json = json_for(&sb, r#""rules":[{"pattern":"txt","folder":"T"}]"#);
+    let out = run_config(&sb, &json, &[]);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    assert_eq!(sb.src_tree(), set(&[]));
+
+    let out = run_undo_config(&sb, "");
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    assert_eq!(sb.src_tree(), set(&["a.txt"]));
+}
+
+#[test]
+fn config_undo_dry_run_restores_nothing() {
+    let sb = sandbox();
+    sb.file("a.txt", "alpha");
+    let json = json_for(
+        &sb,
+        r#""rules":[{"pattern":"txt","folder":"T"}],"journal":"run.jsonl""#,
+    );
+    assert_eq!(code(&run_config(&sb, &json, &[])), 0);
+    let out = run_undo_config(&sb, r#","journal":"run.jsonl","dry_run":true"#);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    assert!(
+        stdout(&out).contains("restaurations prévues"),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(sb.src_tree(), set(&[]));
+}
+
+#[test]
+fn config_undo_format_json_and_quiet() {
+    let sb = sandbox();
+    sb.file("a.txt", "alpha");
+    let json = json_for(
+        &sb,
+        r#""rules":[{"pattern":"txt","folder":"T"}],"journal":"run.jsonl""#,
+    );
+    assert_eq!(code(&run_config(&sb, &json, &[])), 0);
+    let out = run_undo_config(
+        &sb,
+        r#","journal":"run.jsonl","dry_run":true,"format":"json""#,
+    );
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    for l in stdout(&out).lines() {
+        serde_json::from_str::<serde_json::Value>(l).unwrap_or_else(|e| panic!("{l:?} : {e}"));
+    }
+    let out = run_undo_config(&sb, r#","journal":"run.jsonl","dry_run":true,"quiet":true"#);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    assert!(!stdout(&out).contains("Journal :"), "{}", stdout(&out));
+}
+
+#[test]
+fn config_undo_refuses_sort_keys_and_unknown_command() {
+    let sb = sandbox();
+    sb.file("a.txt", "x");
+    for (extra, needle) in [
+        (
+            r#","source":"s""#,
+            "« source » n'est pas utilisable avec command « undo »",
+        ),
+        (
+            r#","compress":true"#,
+            "n'est pas utilisable avec command « undo »",
+        ),
+    ] {
+        let out = run_undo_config(&sb, extra);
+        assert_eq!(code(&out), 2, "{extra}: {}", stderr(&out));
+        assert!(stderr(&out).contains(needle), "{extra}: {}", stderr(&out));
+    }
+    let f = sb.tmp.path().join("bad.json");
+    write(&f, br#"{"command":"clean"}"#);
+    let out = run_in(sb.tmp.path(), &["--config", f.to_str().unwrap()]);
+    assert_eq!(code(&out), 2);
+    assert!(
+        stderr(&out).contains("attendu : sort ou undo"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(sb.src_tree(), set(&["a.txt"]));
+}
+
+#[test]
+fn config_undo_missing_journal_exits_2_like_command_line() {
+    let sb = sandbox();
+    let out = run_undo_config(&sb, r#","journal":"absent.jsonl""#);
+    let cli = run_in(sb.tmp.path(), &["undo", "absent.jsonl"]);
+    assert_eq!(code(&out), 2);
+    assert_eq!(code(&out), code(&cli));
+    assert_eq!(stderr(&out), stderr(&cli));
+}

@@ -1,5 +1,6 @@
 //! Analyse des arguments (même syntaxe que `tri_fichiers.sh`) avec clap.
 
+use crate::config_file::ConfigFile;
 use clap::builder::styling::{AnsiColor, Styles};
 use clap::error::ErrorKind;
 use clap::parser::ValueSource;
@@ -28,7 +29,8 @@ symboliques ne sont pas suivis. Après un déplacement réel, les dossiers d'ori
 vidés par le tri sont supprimés (jamais SOURCE, jamais un dossier non vide).
 --config FICHIER lance le tri décrit par un fichier JSON, sans autre option. Clés : source,
 destination, rules (tableau ordonné de {\"pattern\", \"folder\", \"type\": \"rule\"|\"rule-not\"}),
-otherwise, dry_run ; chemins relatifs au dossier courant.
+otherwise, dry_run et les autres options (voir le README) ; \"command\": \"undo\" annule un tri
+(clés : journal, dry_run, format, quiet) ; chemins relatifs au dossier courant.
 Les fichiers existants ne sont jamais volontairement écrasés.
 SOURCE et les dossiers cibles ne doivent pas être imbriqués.
 Les contenus binaires (PDF, Office, images, etc.) ne sont pas extraits.
@@ -314,6 +316,7 @@ pub struct Config {
 pub enum Parsed {
     Run(Box<Config>),
     Completions(Shell),
+    Undo(UndoConfig),
 }
 
 pub fn command() -> Command {
@@ -340,8 +343,10 @@ pub fn parse_from(args: &[String]) -> Result<Parsed, clap::Error> {
             return Err(cmd.error(ErrorKind::ValueValidation, msg));
         }
         return crate::config_file::load(path)
-            .and_then(build_config)
-            .map(|c| Parsed::Run(Box::new(c)))
+            .and_then(|file| match file {
+                ConfigFile::Sort(raw) => build_config(raw).map(|c| Parsed::Run(Box::new(c))),
+                ConfigFile::Undo(undo) => Ok(Parsed::Undo(undo)),
+            })
             .map_err(|msg| cmd.error(ErrorKind::ValueValidation, msg));
     }
     if let Some(shell) = cli.completions {

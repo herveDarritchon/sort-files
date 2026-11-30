@@ -1,9 +1,10 @@
 //! Lecture d'un fichier de configuration JSON (`--config`) vers des `RawOptions`.
 
-use crate::cli::{Format, Kind, OnConflict, RawOptions, Rule, text};
+use crate::cli::{Format, Kind, OnConflict, RawOptions, Rule, UndoConfig, text};
 use serde_json::{Map, Value};
 
-const KEYS: [&str; 20] = [
+const KEYS: [&str; 21] = [
+    "command",
     "source",
     "destination",
     "rules",
@@ -25,9 +26,17 @@ const KEYS: [&str; 20] = [
     "hide_unmatched",
     "dashboard",
 ];
+const UNDO_KEYS: [&str; 5] = ["command", "journal", "dry_run", "format", "quiet"];
 const RULE_KEYS: [&str; 3] = ["pattern", "folder", "type"];
 
-pub fn load(path: &str) -> Result<RawOptions, String> {
+/// Contenu d'un fichier `--config` : un tri, ou l'annulation d'un tri.
+#[derive(Debug)]
+pub enum ConfigFile {
+    Sort(RawOptions),
+    Undo(UndoConfig),
+}
+
+pub fn load(path: &str) -> Result<ConfigFile, String> {
     let content = std::fs::read_to_string(path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             format!("Fichier de configuration introuvable : {path}")
@@ -38,26 +47,61 @@ pub fn load(path: &str) -> Result<RawOptions, String> {
     parse(&content).map_err(|e| format!("Configuration « {path} » : {e}"))
 }
 
-fn parse(content: &str) -> Result<RawOptions, String> {
+fn parse(content: &str) -> Result<ConfigFile, String> {
     let value: Value = serde_json::from_str(content).map_err(|e| format!("JSON invalide : {e}"))?;
     let Value::Object(obj) = value else {
         return Err("l'objet JSON racine est attendu.".into());
     };
     check_keys(&obj, &KEYS, "")?;
+    match opt_text(&obj, "command")?.as_deref() {
+        None | Some("sort") => parse_sort(&obj).map(ConfigFile::Sort),
+        Some("undo") => parse_undo(&obj).map(ConfigFile::Undo),
+        Some(other) => Err(format!(
+            "« command » invalide « {other} » (attendu : sort ou undo)."
+        )),
+    }
+}
+
+fn parse_undo(obj: &Map<String, Value>) -> Result<UndoConfig, String> {
+    if let Some(k) = obj.keys().find(|k| !UNDO_KEYS.contains(&k.as_str())) {
+        return Err(format!(
+            "« {k} » n'est pas utilisable avec command « undo » (clés admises : {}).",
+            UNDO_KEYS[1..].join(", ")
+        ));
+    }
+    Ok(UndoConfig {
+        journal: opt_text(obj, "journal")?,
+        dry_run: bool_field(obj, "dry_run")?,
+        format: format_field(obj)?,
+        quiet: bool_field(obj, "quiet")?,
+    })
+}
+
+fn format_field(obj: &Map<String, Value>) -> Result<Format, String> {
+    match opt_text(obj, "format")?.as_deref() {
+        None | Some("text") => Ok(Format::Text),
+        Some("json") => Ok(Format::Json),
+        Some(other) => Err(format!(
+            "« format » invalide « {other} » (attendu : text ou json)."
+        )),
+    }
+}
+
+fn parse_sort(obj: &Map<String, Value>) -> Result<RawOptions, String> {
     let mut raw = RawOptions {
-        source: opt_text(&obj, "source")?,
-        destination: opt_text(&obj, "destination")?,
-        otherwise: opt_text(&obj, "otherwise")?,
+        source: opt_text(obj, "source")?,
+        destination: opt_text(obj, "destination")?,
+        otherwise: opt_text(obj, "otherwise")?,
         ..RawOptions::default()
     };
-    raw.dry_run = bool_field(&obj, "dry_run")?;
-    raw.ignore_case = bool_field(&obj, "ignore_case")?;
-    raw.name_only = bool_field(&obj, "name_only")?;
-    raw.content_only = bool_field(&obj, "content_only")?;
-    raw.flat = bool_field(&obj, "flat")?;
-    raw.compress = bool_field(&obj, "compress")?;
-    raw.keep_originals = bool_field(&obj, "keep_originals")?;
-    raw.on_conflict = match opt_text(&obj, "on_conflict")?.as_deref() {
+    raw.dry_run = bool_field(obj, "dry_run")?;
+    raw.ignore_case = bool_field(obj, "ignore_case")?;
+    raw.name_only = bool_field(obj, "name_only")?;
+    raw.content_only = bool_field(obj, "content_only")?;
+    raw.flat = bool_field(obj, "flat")?;
+    raw.compress = bool_field(obj, "compress")?;
+    raw.keep_originals = bool_field(obj, "keep_originals")?;
+    raw.on_conflict = match opt_text(obj, "on_conflict")?.as_deref() {
         None | Some("skip") => OnConflict::Skip,
         Some("rename") => OnConflict::Rename,
         Some("overwrite-older") => OnConflict::OverwriteOlder,
@@ -67,21 +111,13 @@ fn parse(content: &str) -> Result<RawOptions, String> {
             ));
         }
     };
-    raw.verbose = verbose_field(&obj)?;
-    raw.quiet = bool_field(&obj, "quiet")?;
-    raw.hide_unmatched = bool_field(&obj, "hide_unmatched")?;
-    raw.dashboard = bool_field(&obj, "dashboard")?;
-    raw.format = match opt_text(&obj, "format")?.as_deref() {
-        None | Some("text") => Format::Text,
-        Some("json") => Format::Json,
-        Some(other) => {
-            return Err(format!(
-                "« format » invalide « {other} » (attendu : text ou json)."
-            ));
-        }
-    };
-    raw.report = opt_text(&obj, "report")?;
-    raw.journal = opt_text(&obj, "journal")?;
+    raw.verbose = verbose_field(obj)?;
+    raw.quiet = bool_field(obj, "quiet")?;
+    raw.hide_unmatched = bool_field(obj, "hide_unmatched")?;
+    raw.dashboard = bool_field(obj, "dashboard")?;
+    raw.format = format_field(obj)?;
+    raw.report = opt_text(obj, "report")?;
+    raw.journal = opt_text(obj, "journal")?;
     if let Some(v) = obj.get("exclude") {
         let items = v
             .as_array()
@@ -182,8 +218,23 @@ fn rule(n: usize, item: &Value) -> Result<Rule, String> {
 mod tests {
     use super::*;
 
+    /// Tri attendu : renvoie les `RawOptions` (les tests d'`undo` appellent `super::parse`).
+    fn parse(json: &str) -> Result<RawOptions, String> {
+        match super::parse(json)? {
+            ConfigFile::Sort(raw) => Ok(raw),
+            ConfigFile::Undo(_) => Err("undo inattendu".into()),
+        }
+    }
+
     fn err(json: &str) -> String {
-        parse(json).unwrap_err()
+        super::parse(json).unwrap_err()
+    }
+
+    fn undo(json: &str) -> UndoConfig {
+        match super::parse(json).unwrap() {
+            ConfigFile::Undo(u) => u,
+            ConfigFile::Sort(_) => panic!("tri inattendu"),
+        }
     }
 
     #[test]
@@ -332,6 +383,72 @@ mod tests {
             assert!(e.contains("attendu : text ou json"), "{e}");
         }
         assert!(err(r#"{"format":3}"#).contains("« format » doit être une chaîne"));
+    }
+
+    #[test]
+    fn command_defaults_to_sort() {
+        assert!(matches!(
+            super::parse(r#"{"source":"s"}"#).unwrap(),
+            ConfigFile::Sort(_)
+        ));
+        assert!(matches!(
+            super::parse(r#"{"command":"sort","source":"s"}"#).unwrap(),
+            ConfigFile::Sort(_)
+        ));
+    }
+
+    #[test]
+    fn undo_command() {
+        let u = undo(r#"{"command":"undo"}"#);
+        assert!(u.journal.is_none() && !u.dry_run && !u.quiet);
+        assert_eq!(u.format, Format::Text);
+        let u = undo(
+            r#"{"command":"undo","journal":"j.jsonl","dry_run":true,"format":"json","quiet":true}"#,
+        );
+        assert_eq!(u.journal.as_deref(), Some("j.jsonl"));
+        assert!(u.dry_run && u.quiet);
+        assert_eq!(u.format, Format::Json);
+    }
+
+    #[test]
+    fn undo_command_errors() {
+        for key in [
+            "source",
+            "rules",
+            "compress",
+            "on_conflict",
+            "verbose",
+            "report",
+        ] {
+            let e = err(&format!(r#"{{"command":"undo","{key}":1}}"#));
+            assert!(
+                e.contains(&format!(
+                    "« {key} » n'est pas utilisable avec command « undo »"
+                )),
+                "{e}"
+            );
+            assert!(e.contains("journal, dry_run, format, quiet"), "{e}");
+        }
+        assert!(err(r#"{"command":"undo","couleur":1}"#).starts_with("clé inconnue « couleur »"));
+        assert!(err(r#"{"command":"undo","format":"yaml"}"#).contains("attendu : text ou json"));
+        assert!(
+            err(r#"{"command":"undo","quiet":"oui"}"#).contains("« quiet » doit être un booléen")
+        );
+        assert!(err(r#"{"command":"undo","journal":""}"#).contains("« journal » : "));
+        assert!(err(r#"{"command":"undo","journal":"a\nb"}"#).contains("multilignes"));
+    }
+
+    #[test]
+    fn command_errors() {
+        for bad in ["clean", "Undo"] {
+            let e = err(&format!(r#"{{"command":"{bad}"}}"#));
+            assert!(
+                e.contains(&format!("« command » invalide « {bad} »")),
+                "{e}"
+            );
+            assert!(e.contains("attendu : sort ou undo"), "{e}");
+        }
+        assert!(err(r#"{"command":3}"#).contains("« command » doit être une chaîne"));
     }
 
     #[test]
