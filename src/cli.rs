@@ -453,6 +453,9 @@ pub fn build_config(raw: RawOptions) -> Result<Config, String> {
     if raw.keep_originals && !raw.compress {
         return Err("--keep-originals nécessite --compress.".into());
     }
+    if raw.verbose > 0 && raw.quiet {
+        return Err("--verbose et --quiet sont incompatibles.".into());
+    }
     let mode = match (raw.name_only, raw.content_only) {
         (true, true) => {
             return Err("--name-only et --content-only sont incompatibles.".into());
@@ -791,6 +794,23 @@ mod tests {
         );
         assert!(build_config(raw(true, true)).unwrap().keep_originals);
         assert!(build_config(raw(true, false)).is_ok());
+    }
+
+    #[test]
+    fn build_config_verbose_and_quiet_are_exclusive() {
+        let raw = |verbose, quiet| RawOptions {
+            source: Some("s".into()),
+            otherwise: Some("o".into()),
+            verbose,
+            quiet,
+            ..RawOptions::default()
+        };
+        assert_eq!(
+            build_config(raw(1, true)).unwrap_err(),
+            "--verbose et --quiet sont incompatibles."
+        );
+        assert!(build_config(raw(2, false)).is_ok());
+        assert!(build_config(raw(0, true)).is_ok());
     }
 
     #[test]
