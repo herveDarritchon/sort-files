@@ -100,8 +100,8 @@ fn config_errors_are_clear() {
     for (json, needle) in [
         ("{", "JSON invalide"),
         (
-            r#"{"source":"s","on_conflict":"skip"}"#,
-            "clé inconnue « on_conflict »",
+            r#"{"source":"s","journal":"j"}"#,
+            "clé inconnue « journal »",
         ),
         (r#"{"source":"s","dry_run":"oui"}"#, "booléen"),
         (
@@ -327,4 +327,87 @@ fn config_compress_and_keep_originals_like_command_line() {
     assert_eq!(a.src_tree(), b.src_tree());
     assert_eq!(a.dest_tree(), b.dest_tree());
     assert!(a.src_tree().contains("p.png"));
+}
+
+/// Cible existante `T/a.txt`="old" (reculée d'1 h), source `a.txt`="new".
+fn conflict_setup(sb: &Sandbox) {
+    sb.file("a.txt", "new");
+    let t = sb.dest.join("T/a.txt");
+    write(&t, b"old");
+    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(&t)
+        .unwrap()
+        .set_modified(past)
+        .unwrap();
+}
+
+fn read_dest(sb: &Sandbox, rel: &str) -> String {
+    std::fs::read_to_string(sb.dest.join(rel)).unwrap()
+}
+
+#[test]
+fn config_on_conflict_skip_is_default() {
+    for extra in ["", r#","on_conflict":"skip""#] {
+        let sb = sandbox();
+        conflict_setup(&sb);
+        let json = json_for(
+            &sb,
+            &format!(r#""rules":[{{"pattern":"a","folder":"T"}}]{extra}"#),
+        );
+        let out = run_config(&sb, &json, &[]);
+        assert_eq!(code(&out), 1, "{}{}", stdout(&out), stderr(&out));
+        assert!(stdout(&out).contains("1 conflits"), "{}", stdout(&out));
+        assert_eq!(sb.src_tree(), set(&["a.txt"]));
+        assert_eq!(read_dest(&sb, "T/a.txt"), "old");
+    }
+}
+
+#[test]
+fn config_on_conflict_rename() {
+    let sb = sandbox();
+    conflict_setup(&sb);
+    let json = json_for(
+        &sb,
+        r#""rules":[{"pattern":"a","folder":"T"}],"on_conflict":"rename""#,
+    );
+    let out = run_config(&sb, &json, &[]);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    assert_eq!(sb.src_tree(), set(&[]));
+    assert_eq!(read_dest(&sb, "T/a.txt"), "old");
+    assert_eq!(read_dest(&sb, "T/a-1.txt"), "new");
+}
+
+#[test]
+fn config_on_conflict_overwrite_older() {
+    let sb = sandbox();
+    conflict_setup(&sb);
+    let json = json_for(
+        &sb,
+        r#""rules":[{"pattern":"a","folder":"T"}],"on_conflict":"overwrite-older""#,
+    );
+    let out = run_config(&sb, &json, &[]);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    assert_eq!(sb.src_tree(), set(&[]));
+    assert_eq!(read_dest(&sb, "T/a.txt"), "new");
+}
+
+#[test]
+fn config_on_conflict_unknown_value_is_refused() {
+    let sb = sandbox();
+    conflict_setup(&sb);
+    let json = json_for(
+        &sb,
+        r#""rules":[{"pattern":"a","folder":"T"}],"on_conflict":"overwrite""#,
+    );
+    let out = run_config(&sb, &json, &[]);
+    assert_eq!(code(&out), 2);
+    assert!(
+        stderr(&out).contains("skip, rename ou overwrite-older"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(sb.src_tree(), set(&["a.txt"]));
+    assert_eq!(read_dest(&sb, "T/a.txt"), "old");
 }
