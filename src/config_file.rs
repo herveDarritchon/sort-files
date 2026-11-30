@@ -1,9 +1,9 @@
 //! Lecture d'un fichier de configuration JSON (`--config`) vers des `RawOptions`.
 
-use crate::cli::{Kind, OnConflict, RawOptions, Rule, text};
+use crate::cli::{Format, Kind, OnConflict, RawOptions, Rule, text};
 use serde_json::{Map, Value};
 
-const KEYS: [&str; 15] = [
+const KEYS: [&str; 20] = [
     "source",
     "destination",
     "rules",
@@ -19,6 +19,11 @@ const KEYS: [&str; 15] = [
     "on_conflict",
     "report",
     "journal",
+    "verbose",
+    "quiet",
+    "format",
+    "hide_unmatched",
+    "dashboard",
 ];
 const RULE_KEYS: [&str; 3] = ["pattern", "folder", "type"];
 
@@ -59,6 +64,19 @@ fn parse(content: &str) -> Result<RawOptions, String> {
         Some(other) => {
             return Err(format!(
                 "« on_conflict » invalide « {other} » (attendu : skip, rename ou overwrite-older)."
+            ));
+        }
+    };
+    raw.verbose = verbose_field(&obj)?;
+    raw.quiet = bool_field(&obj, "quiet")?;
+    raw.hide_unmatched = bool_field(&obj, "hide_unmatched")?;
+    raw.dashboard = bool_field(&obj, "dashboard")?;
+    raw.format = match opt_text(&obj, "format")?.as_deref() {
+        None | Some("text") => Format::Text,
+        Some("json") => Format::Json,
+        Some(other) => {
+            return Err(format!(
+                "« format » invalide « {other} » (attendu : text ou json)."
             ));
         }
     };
@@ -104,6 +122,16 @@ fn bool_field(obj: &Map<String, Value>, key: &str) -> Result<bool, String> {
         Some(v) => v
             .as_bool()
             .ok_or_else(|| format!("« {key} » doit être un booléen (true ou false).")),
+    }
+}
+
+fn verbose_field(obj: &Map<String, Value>) -> Result<u8, String> {
+    match obj.get("verbose") {
+        None => Ok(0),
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| u8::try_from(n).ok())
+            .ok_or_else(|| "« verbose » doit être un entier entre 0 et 255.".to_string()),
     }
 }
 
@@ -268,10 +296,49 @@ mod tests {
     }
 
     #[test]
+    fn display_options() {
+        let r = parse(r#"{"source":"s"}"#).unwrap();
+        assert_eq!(r.verbose, 0);
+        assert!(!r.quiet && !r.hide_unmatched && !r.dashboard);
+        assert_eq!(r.format, Format::Text);
+        let r = parse(
+            r#"{"verbose":2,"quiet":true,"hide_unmatched":true,"dashboard":true,"format":"json"}"#,
+        )
+        .unwrap();
+        assert_eq!(r.verbose, 2);
+        assert!(r.quiet && r.hide_unmatched && r.dashboard);
+        assert_eq!(r.format, Format::Json);
+        assert_eq!(parse(r#"{"format":"text"}"#).unwrap().format, Format::Text);
+    }
+
+    #[test]
+    fn display_options_errors() {
+        for bad in ["-1", "1.5", "256", r#""1""#, "true"] {
+            assert!(
+                err(&format!(r#"{{"verbose":{bad}}}"#))
+                    .contains("« verbose » doit être un entier entre 0 et 255."),
+                "{bad}"
+            );
+        }
+        for key in ["quiet", "hide_unmatched", "dashboard"] {
+            assert!(
+                err(&format!(r#"{{"{key}":"oui"}}"#))
+                    .contains(&format!("« {key} » doit être un booléen"))
+            );
+        }
+        for bad in ["yaml", "JSON"] {
+            let e = err(&format!(r#"{{"format":"{bad}"}}"#));
+            assert!(e.contains(&format!("« format » invalide « {bad} »")), "{e}");
+            assert!(e.contains("attendu : text ou json"), "{e}");
+        }
+        assert!(err(r#"{"format":3}"#).contains("« format » doit être une chaîne"));
+    }
+
+    #[test]
     fn errors() {
         assert!(err("{").starts_with("JSON invalide :"));
         assert_eq!(err("[]"), "l'objet JSON racine est attendu.");
-        assert!(err(r#"{"format":"json"}"#).starts_with("clé inconnue « format »"));
+        assert!(err(r#"{"couleur":"non"}"#).starts_with("clé inconnue « couleur »"));
         assert!(
             err(r#"{"rules":[{"pattern":"a","folder":"A","x":1}]}"#)
                 .starts_with("clé inconnue « rules[1].x »")

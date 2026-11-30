@@ -100,8 +100,8 @@ fn config_errors_are_clear() {
     for (json, needle) in [
         ("{", "JSON invalide"),
         (
-            r#"{"source":"s","format":"json"}"#,
-            "clé inconnue « format »",
+            r#"{"source":"s","couleur":"non"}"#,
+            "clé inconnue « couleur »",
         ),
         (r#"{"source":"s","dry_run":"oui"}"#, "booléen"),
         (
@@ -514,4 +514,96 @@ fn config_report_and_journal_paths_are_refused_like_command_line() {
     let out = run_config(&sb, &json, &[]);
     assert_eq!(code(&out), 2, "{}", stderr(&out));
     assert!(stderr(&out).contains("ne doit pas être dans SOURCE"));
+}
+
+fn display_run(extra: &str) -> (Sandbox, std::process::Output) {
+    let sb = sandbox();
+    sb.file("facture.txt", "x").file("zzz.txt", "x");
+    let json = json_for(
+        &sb,
+        &format!(r#""rules":[{{"pattern":"facture","folder":"A"}}],"otherwise":"B"{extra}"#),
+    );
+    let out = run_config(&sb, &json, &[]);
+    (sb, out)
+}
+
+#[test]
+fn config_format_json_emits_json_lines() {
+    let (_sb, out) = display_run(r#","format":"json""#);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    let lines: Vec<_> = stdout(&out).lines().map(str::to_owned).collect();
+    assert!(lines.len() >= 2);
+    for l in &lines {
+        serde_json::from_str::<serde_json::Value>(l).unwrap_or_else(|e| panic!("{l:?} : {e}"));
+    }
+}
+
+#[test]
+fn config_quiet_prints_only_bilan() {
+    let (_sb, out) = display_run(r#","quiet":true"#);
+    let so = stdout(&out);
+    assert!(so.contains("Bilan :"), "{so}");
+    assert!(
+        !so.contains("[DEPLACE]") && !so.contains("[NON CLASSE]"),
+        "{so}"
+    );
+}
+
+#[test]
+fn config_verbose_levels() {
+    let (_sb, out) = display_run(r#","dry_run":true,"verbose":1"#);
+    let so = stdout(&out);
+    assert!(so.contains("[règle : --rule 'facture']"), "{so}");
+    assert!(!so.contains("[portée"), "{so}");
+    let (_sb, out) = display_run(r#","dry_run":true,"verbose":2,"name_only":true"#);
+    assert!(stdout(&out).contains("[portée : nom]"), "{}", stdout(&out));
+}
+
+#[test]
+fn config_hide_unmatched() {
+    let sb = sandbox();
+    sb.file("zzz.txt", "x").file("facture.txt", "x");
+    let json = json_for(
+        &sb,
+        r#""rules":[{"pattern":"facture","folder":"A"}],"hide_unmatched":true"#,
+    );
+    let out = run_config(&sb, &json, &[]);
+    assert!(!stdout(&out).contains("NON CLASSE"), "{}", stdout(&out));
+    assert!(stdout(&out).contains("[DEPLACE]"));
+}
+
+#[test]
+fn config_dashboard_details_go_to_stderr() {
+    let sb = sandbox();
+    sb.file("a.txt", "s");
+    write(&sb.dest.join("X/a.txt"), b"existant");
+    let json = json_for(
+        &sb,
+        r#""rules":[{"pattern":"a","folder":"X"}],"dashboard":true"#,
+    );
+    let out = run_config(&sb, &json, &[]);
+    assert_eq!(code(&out), 1);
+    assert!(!stdout(&out).contains("DETAILS DES"), "{}", stdout(&out));
+    assert!(stderr(&out).contains("DETAILS DES CONFLITS"));
+}
+
+#[test]
+fn config_forbidden_display_combinations_are_refused() {
+    for (extra, needle) in [
+        (
+            r#","verbose":1,"quiet":true"#,
+            "--verbose et --quiet sont incompatibles",
+        ),
+        (
+            r#","format":"json","dashboard":true"#,
+            "--format json est incompatible avec --dashboard",
+        ),
+        (r#","format":"yaml""#, "attendu : text ou json"),
+    ] {
+        let (sb, out) = display_run(extra);
+        assert_eq!(code(&out), 2, "{extra}: {}", stderr(&out));
+        assert!(stderr(&out).contains(needle), "{extra}: {}", stderr(&out));
+        assert_eq!(sb.src_tree(), set(&["facture.txt", "zzz.txt"]));
+        assert!(sb.dest_tree().is_empty());
+    }
 }
