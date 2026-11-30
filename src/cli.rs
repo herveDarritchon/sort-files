@@ -27,7 +27,8 @@ Hors terminal, progression par paliers.
 Les fichiers et dossiers cachés (nom commençant par « . ») sont ignorés ; les liens
 symboliques ne sont pas suivis. Après un déplacement réel, les dossiers d'origine
 vidés par le tri sont supprimés (jamais SOURCE, jamais un dossier non vide).
---config FICHIER lance le tri décrit par un fichier JSON, sans autre option. Clés : source,
+--config FICHIER lance le tri décrit par un fichier JSON ; les options données en ligne de commande
+surchargent celles du fichier (--rule, --rule-not et --exclude ne sont pas encore combinables). Clés : source,
 destination, rules (tableau ordonné de {\"pattern\", \"folder\", \"type\": \"rule\"|\"rule-not\"}),
 otherwise, dry_run et les autres options (voir le README) ; \"command\": \"undo\" annule un tri,
 \"clean\" supprime les originaux conservés (clés : journal, dry_run, format, quiet) ; chemins relatifs au dossier courant.
@@ -129,7 +130,7 @@ struct Cli {
     #[arg(short = 'c', long)]
     compress: bool,
     /// Avec --compress : conserver l'original à sa place (conversion annulable par undo)
-    #[arg(long, requires = "compress")]
+    #[arg(long)]
     keep_originals: bool,
     /// Écrire le rapport d'exécution au format JSON (fichier inexistant)
     #[arg(long, value_name = "FICHIER", value_parser = text)]
@@ -153,7 +154,7 @@ struct Cli {
     /// overwrite-older (remplace une cible plus ancienne, sauvegardée pour undo)
     #[arg(long, value_enum, default_value_t = OnConflict::Skip)]
     on_conflict: OnConflict,
-    /// Lancer le tri décrit par un fichier JSON (exclusif : aucune autre option)
+    /// Lancer l'action décrite par un fichier JSON ; les options de la ligne de commande le surchargent
     #[arg(long, value_name = "FICHIER", value_parser = text)]
     config: Option<String>,
     /// Générer le script de complétion pour un shell
@@ -340,41 +341,65 @@ pub fn parse_from(args: &[String]) -> Result<Parsed, clap::Error> {
     let mut cmd = Cli::command();
     let matches = cmd.try_get_matches_from_mut(args)?;
     let cli = Cli::from_arg_matches(&matches).map_err(|e| e.format(&mut cmd))?;
-    if let Some(path) = &cli.config {
-        let other = cmd.get_arguments().find(|a| {
-            a.get_id() != "config"
-                && matches.value_source(a.get_id().as_str()) == Some(ValueSource::CommandLine)
-        });
-        if let Some(a) = other {
-            let name = a
-                .get_long()
-                .map_or("SOURCE DESTINATION".to_string(), |l| format!("--{l}"));
-            let msg = format!(
-                "--config est exclusif : ne pas le combiner avec d'autres options (« {name} » trouvée)."
-            );
-            return Err(cmd.error(ErrorKind::ValueValidation, msg));
-        }
-        return crate::config_file::load(path)
-            .and_then(|file| match file {
-                ConfigFile::Sort(raw) => build_config(raw).map(|c| Parsed::Run(Box::new(c))),
-                ConfigFile::Undo(undo) => Ok(Parsed::Undo(undo)),
-                ConfigFile::Clean(clean) => Ok(Parsed::Clean(clean)),
+    if let Some(path) = cli.config.clone() {
+        let given: Vec<String> = cmd
+            .get_arguments()
+            .map(|a| a.get_id().to_string())
+            .filter(|id| {
+                id != "config" && matches.value_source(id) == Some(ValueSource::CommandLine)
             })
-            .map_err(|msg| cmd.error(ErrorKind::ValueValidation, msg));
+            .collect();
+        let snapshot = cmd.clone();
+        let refuse = |id: &str| {
+            let name = snapshot
+                .get_arguments()
+                .find(|a| a.get_id() == id)
+                .and_then(|a| a.get_long())
+                .map_or("SOURCE DESTINATION".to_string(), |l| format!("--{l}"));
+            snapshot.clone().error(
+                ErrorKind::ValueValidation,
+                format!("« {name} » ne peut pas être combinée avec --config."),
+            )
+        };
+        if let Some(id) = given.iter().find(|id| REFUSED_IDS.contains(&id.as_str())) {
+            return Err(refuse(id));
+        }
+        let file = crate::config_file::load(&path)
+            .map_err(|msg| cmd.error(ErrorKind::ValueValidation, msg))?;
+        return match file {
+            ConfigFile::Sort(base) => {
+                if let Some(id) = given.iter().find(|id| DEFERRED_IDS.contains(&id.as_str())) {
+                    return Err(refuse(id));
+                }
+                let cli_raw = raw_from_cli(cli, &matches);
+                let merged = overlay(base, cli_raw, &|id| given.iter().any(|g| g == id));
+                build_config(merged)
+                    .map(|c| Parsed::Run(Box::new(c)))
+                    .map_err(|msg| cmd.error(ErrorKind::ValueValidation, msg))
+            }
+            ConfigFile::Undo(_) | ConfigFile::Clean(_) if !given.is_empty() => {
+                Err(refuse(&given[0]))
+            }
+            ConfigFile::Undo(undo) => Ok(Parsed::Undo(undo)),
+            ConfigFile::Clean(clean) => Ok(Parsed::Clean(clean)),
+        };
     }
     if let Some(shell) = cli.completions {
         return Ok(Parsed::Completions(shell));
     }
 
-    let mut rules = ordered_rules(&matches, "rule", Kind::Yes, &cli.rule);
-    rules.extend(ordered_rules(
-        &matches,
-        "rule_not",
-        Kind::Not,
-        &cli.rule_not,
-    ));
+    let raw = raw_from_cli(cli, &matches);
+    build_config(raw)
+        .map(|c| Parsed::Run(Box::new(c)))
+        .map_err(|msg| cmd.error(ErrorKind::ValueValidation, msg))
+}
+
+/// Construit les options brutes depuis la ligne de commande (règles dans leur ordre d'apparition).
+fn raw_from_cli(cli: Cli, matches: &ArgMatches) -> RawOptions {
+    let mut rules = ordered_rules(matches, "rule", Kind::Yes, &cli.rule);
+    rules.extend(ordered_rules(matches, "rule_not", Kind::Not, &cli.rule_not));
     rules.sort_by_key(|(i, _)| *i);
-    let raw = RawOptions {
+    RawOptions {
         rules: rules.into_iter().map(|(_, r)| r).collect(),
         otherwise: cli.otherwise,
         source: cli.source,
@@ -396,10 +421,62 @@ pub fn parse_from(args: &[String]) -> Result<Parsed, clap::Error> {
         exclude: cli.exclude,
         on_conflict: cli.on_conflict,
         journal: cli.journal,
-    };
-    build_config(raw)
-        .map(|c| Parsed::Run(Box::new(c)))
-        .map_err(|msg| cmd.error(ErrorKind::ValueValidation, msg))
+    }
+}
+
+/// Options CLI qui surchargent le fichier `--config` (liste de référence des tests : garde-fou
+/// de classification et de couverture de `overlay`).
+#[cfg(test)]
+const OVERRIDE_IDS: [&str; 18] = [
+    "source",
+    "destination",
+    "otherwise",
+    "dry_run",
+    "ignore_case",
+    "hide_unmatched",
+    "dashboard",
+    "name_only",
+    "content_only",
+    "flat",
+    "compress",
+    "keep_originals",
+    "report",
+    "verbose",
+    "quiet",
+    "format",
+    "journal",
+    "on_conflict",
+];
+/// Options répétables pas encore combinables avec `--config` (tickets suivants).
+const DEFERRED_IDS: [&str; 3] = ["rule", "rule_not", "exclude"];
+/// Options jamais combinables avec `--config`.
+const REFUSED_IDS: [&str; 2] = ["positional", "completions"];
+
+/// Applique les options CLI explicitement données (`explicit(id)`) par-dessus celles du fichier.
+/// Un drapeau ne fait qu'activer ; règles et exclusions du fichier ne sont pas touchées.
+fn overlay(mut base: RawOptions, cli: RawOptions, explicit: &dyn Fn(&str) -> bool) -> RawOptions {
+    macro_rules! scalar {
+        ($($id:literal => $field:ident),* $(,)?) => {
+            $(if explicit($id) { base.$field = cli.$field.clone(); })*
+        };
+    }
+    macro_rules! flag {
+        ($($id:literal => $field:ident),* $(,)?) => {
+            $(if explicit($id) { base.$field = true; })*
+        };
+    }
+    scalar! {
+        "source" => source, "destination" => destination, "otherwise" => otherwise,
+        "report" => report, "journal" => journal, "verbose" => verbose,
+        "format" => format, "on_conflict" => on_conflict,
+    }
+    flag! {
+        "dry_run" => dry_run, "ignore_case" => ignore_case, "hide_unmatched" => hide_unmatched,
+        "dashboard" => dashboard, "name_only" => name_only, "content_only" => content_only,
+        "flat" => flat, "compress" => compress, "keep_originals" => keep_originals,
+        "quiet" => quiet,
+    }
+    base
 }
 
 /// Options brutes, indépendantes de clap (règles déjà ordonnées). Point d'entrée
@@ -858,5 +935,106 @@ mod tests {
         assert!(with(&["--format", "text", "-p"]).is_ok());
         // -q reste --hide-unmatched
         assert!(cfg(&[&base[..], &["-q"]].concat()).hide_unmatched);
+    }
+
+    fn all_set() -> RawOptions {
+        RawOptions {
+            source: Some("cli-s".into()),
+            destination: Some("cli-d".into()),
+            otherwise: Some("cli-o".into()),
+            report: Some("cli-r".into()),
+            journal: Some("cli-j".into()),
+            dry_run: true,
+            ignore_case: true,
+            hide_unmatched: true,
+            dashboard: true,
+            name_only: true,
+            content_only: true,
+            flat: true,
+            compress: true,
+            keep_originals: true,
+            quiet: true,
+            verbose: 2,
+            format: Format::Json,
+            on_conflict: OnConflict::Rename,
+            ..RawOptions::default()
+        }
+    }
+
+    #[test]
+    fn overlay_applies_only_explicit_options() {
+        let base = RawOptions {
+            source: Some("json-s".into()),
+            ..RawOptions::default()
+        };
+        // Rien d'explicite : le fichier est conservé, y compris face aux défauts clap.
+        let kept = overlay(base.clone(), all_set(), &|_| false);
+        assert_eq!(format!("{kept:?}"), format!("{base:?}"));
+        // Chaque option listée surcharge, et elle seule.
+        for id in OVERRIDE_IDS {
+            let out = overlay(base.clone(), all_set(), &|x| x == id);
+            assert_ne!(
+                format!("{out:?}"),
+                format!("{base:?}"),
+                "« {id} » explicite sans effet sur overlay"
+            );
+        }
+        let out = overlay(base, all_set(), &|x| x == "source");
+        assert_eq!(out.source.as_deref(), Some("cli-s"));
+        assert!(!out.dry_run && out.format == Format::Text);
+    }
+
+    #[test]
+    fn overlay_flags_only_activate_and_keep_lists() {
+        let rule = Rule {
+            pattern: "a".into(),
+            folder: "A".into(),
+            kind: Kind::Yes,
+        };
+        let base = RawOptions {
+            dry_run: true,
+            verbose: 1,
+            rules: vec![rule],
+            exclude: vec!["x".into()],
+            ..RawOptions::default()
+        };
+        let cli = RawOptions {
+            rules: vec![],
+            exclude: vec!["y".into()],
+            ..RawOptions::default()
+        };
+        // Drapeau absent de la CLI : un `true` du fichier reste actif.
+        let out = overlay(base.clone(), cli.clone(), &|_| false);
+        assert!(out.dry_run && out.verbose == 1);
+        // `verbose` explicite remplace ; les listes du fichier ne sont pas touchées.
+        let out = overlay(base, all_set(), &|x| x == "verbose");
+        assert_eq!(out.verbose, 2);
+        assert_eq!(out.rules.len(), 1);
+        assert_eq!(out.exclude, ["x"]);
+    }
+
+    #[test]
+    fn every_cli_option_is_classified_for_config() {
+        for arg in Cli::command().get_arguments() {
+            let id = arg.get_id().as_str();
+            let known = id == "help"
+                || id == "config"
+                || OVERRIDE_IDS.contains(&id)
+                || DEFERRED_IDS.contains(&id)
+                || REFUSED_IDS.contains(&id);
+            assert!(
+                known,
+                "option --{id} non classée pour --config : l'ajouter à OVERRIDE_IDS, DEFERRED_IDS ou REFUSED_IDS"
+            );
+        }
+    }
+
+    #[test]
+    fn keep_originals_without_compress_is_still_refused_by_parse() {
+        let err = p(&["-s", "s", "--otherwise", "o", "--keep-originals"]).err();
+        assert!(err.is_some_and(|e| {
+            e.to_string()
+                .contains("--keep-originals nécessite --compress")
+        }));
     }
 }

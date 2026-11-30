@@ -122,25 +122,145 @@ fn config_errors_are_clear() {
     assert!(stderr(&out).contains("Fichier de configuration introuvable"));
 }
 
-#[test]
-fn config_is_exclusive() {
+/// Bac à sable avec une règle et un conflit prêt : `a.txt` (source) face à `T/a.txt` (cible).
+fn override_sandbox(extra_json: &str) -> (Sandbox, String) {
     let sb = sandbox();
-    let json = json_for(&sb, r#""otherwise":"Z""#);
-    for extra in [
-        &["--flat"][..],
-        &["-n"],
-        &["--format", "json"],
-        &["SRC", "DEST"],
-        &["--completions", "bash"],
+    sb.file("a.txt", "new");
+    write(&sb.dest.join("T/a.txt"), b"old");
+    let json = json_for(
+        &sb,
+        &format!(r#""rules":[{{"pattern":"a","folder":"T"}}]{extra_json}"#),
+    );
+    (sb, json)
+}
+
+#[test]
+fn config_cli_dry_run_overrides_file() {
+    let sb = sandbox();
+    sb.file("a.txt", "new");
+    let json = json_for(&sb, r#""rules":[{"pattern":"a","folder":"T"}]"#);
+    let out = run_config(&sb, &json, &["-n"]);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    assert!(stdout(&out).contains("[DRY-RUN]"), "{}", stdout(&out));
+    assert_eq!(sb.src_tree(), set(&["a.txt"]));
+}
+
+#[test]
+fn config_cli_format_and_dashboard_override_file() {
+    let (sb, json) = override_sandbox("");
+    let out = run_config(&sb, &json, &["--format", "json", "-n"]);
+    for l in stdout(&out).lines() {
+        serde_json::from_str::<serde_json::Value>(l).unwrap_or_else(|e| panic!("{l:?} : {e}"));
+    }
+    let out = run_config(&sb, &json, &["-p"]);
+    assert_eq!(code(&out), 1);
+    assert!(
+        stderr(&out).contains("DETAILS DES CONFLITS"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn config_cli_on_conflict_and_destination_override_file() {
+    let (sb, json) = override_sandbox(r#","on_conflict":"skip""#);
+    let out = run_config(&sb, &json, &["--on-conflict", "rename"]);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    assert_eq!(
+        std::fs::read_to_string(sb.dest.join("T/a-1.txt")).unwrap(),
+        "new"
+    );
+
+    let (sb, json) = override_sandbox("");
+    let other = sb.tmp.path().join("autre");
+    std::fs::create_dir_all(&other).unwrap();
+    let out = run_config(&sb, &json, &["-d", other.to_str().unwrap()]);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    assert!(other.join("T/a.txt").exists());
+}
+
+#[test]
+fn config_keeps_file_values_for_options_not_on_command_line() {
+    let sb = sandbox();
+    sb.file("FACTURE.txt", "x");
+    let json = json_for(
+        &sb,
+        r#""rules":[{"pattern":"facture","folder":"A"}],"ignore_case":true"#,
+    );
+    let out = run_config(&sb, &json, &["-n"]);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    assert!(!stdout(&out).contains("NON CLASSE"), "{}", stdout(&out));
+}
+
+#[test]
+fn config_validations_apply_to_the_merged_options() {
+    for (extra_json, args, needle) in [
+        (
+            r#","name_only":true"#,
+            &["--content-only"][..],
+            "--name-only et --content-only sont incompatibles",
+        ),
+        (
+            r#","quiet":true"#,
+            &["-v"][..],
+            "--verbose et --quiet sont incompatibles",
+        ),
+        (
+            "",
+            &["--keep-originals"][..],
+            "--keep-originals nécessite --compress",
+        ),
+        (
+            r#","dashboard":true"#,
+            &["--format", "json"][..],
+            "--format json est incompatible avec --dashboard",
+        ),
     ] {
-        let out = run_config(&sb, &json, extra);
-        assert_ne!(code(&out), 0, "{extra:?}");
+        let (sb, json) = override_sandbox(extra_json);
+        let out = run_config(&sb, &json, args);
+        assert_eq!(code(&out), 2, "{args:?}: {}", stderr(&out));
+        assert!(stderr(&out).contains(needle), "{args:?}: {}", stderr(&out));
+        assert_eq!(sb.src_tree(), set(&["a.txt"]));
+    }
+    // `compress` vient du fichier, `--keep-originals` de la ligne de commande (simulation : sans outils).
+    let (sb, json) = override_sandbox(r#","compress":true"#);
+    let out = run_config(&sb, &json, &["--keep-originals", "-n"]);
+    assert_eq!(code(&out), 1, "{}{}", stdout(&out), stderr(&out));
+    assert!(
+        !stderr(&out).contains("nécessite --compress"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn config_refuses_options_that_cannot_be_combined() {
+    let (sb, json) = override_sandbox("");
+    for (args, name) in [
+        (&["SRC", "DEST"][..], "SOURCE DESTINATION"),
+        (&["--completions", "bash"][..], "--completions"),
+        (&["--rule", "x", "Y"][..], "--rule"),
+        (&["--exclude", "x"][..], "--exclude"),
+    ] {
+        let out = run_config(&sb, &json, args);
+        assert_eq!(code(&out), 2, "{args:?}: {}", stderr(&out));
         assert!(
-            stderr(&out).contains("--config est exclusif"),
-            "{extra:?} -> {}",
+            stderr(&out).contains(&format!(
+                "« {name} » ne peut pas être combinée avec --config"
+            )),
+            "{args:?}: {}",
             stderr(&out)
         );
+        assert_eq!(sb.src_tree(), set(&["a.txt"]));
     }
+    // Fichier undo : toute option CLI reste refusée pour l'instant.
+    let out = run_config(&sb, r#"{"command":"undo"}"#, &["-n"]);
+    assert_eq!(code(&out), 2);
+    assert!(
+        stderr(&out).contains("ne peut pas être combinée avec --config"),
+        "{}",
+        stderr(&out)
+    );
 }
 
 #[test]
