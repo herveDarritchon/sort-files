@@ -49,6 +49,7 @@ fn main() {
             clap_complete::generate(shell, &mut cmd, "sort-files", &mut std::io::stdout());
             return;
         }
+        Ok(Parsed::Undo(c)) => exit(undo::run(&c)),
         Err(e) => e.exit(),
     };
 
