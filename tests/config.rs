@@ -239,8 +239,6 @@ fn config_refuses_options_that_cannot_be_combined() {
     for (args, name) in [
         (&["SRC", "DEST"][..], "SOURCE DESTINATION"),
         (&["--completions", "bash"][..], "--completions"),
-        (&["--rule", "x", "Y"][..], "--rule"),
-        (&["--exclude", "x"][..], "--exclude"),
     ] {
         let out = run_config(&sb, &json, args);
         assert_eq!(code(&out), 2, "{args:?}: {}", stderr(&out));
@@ -253,14 +251,109 @@ fn config_refuses_options_that_cannot_be_combined() {
         );
         assert_eq!(sb.src_tree(), set(&["a.txt"]));
     }
-    // Fichier undo : toute option CLI reste refusée pour l'instant.
-    let out = run_config(&sb, r#"{"command":"undo"}"#, &["-n"]);
+    // Fichier undo : toute option CLI (y compris --rule) reste refusée pour l'instant.
+    let out = run_config(&sb, r#"{"command":"undo"}"#, &["--rule", "x", "Y"]);
     assert_eq!(code(&out), 2);
     assert!(
         stderr(&out).contains("ne peut pas être combinée avec --config"),
         "{}",
         stderr(&out)
     );
+}
+
+#[test]
+fn config_cli_rules_come_before_file_rules() {
+    let sb = sandbox();
+    sb.file("urgent_a.txt", "x").file("autre_a.txt", "x");
+    let json = json_for(&sb, r#""rules":[{"pattern":"a","folder":"J"}]"#);
+    // Sans règle CLI : le fichier seul se comporte comme avant.
+    let out = run_config(&sb, &json, &["-n"]);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    let out = run_config(&sb, &json, &["--rule", "urgent", "P"]);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    assert_eq!(
+        sb.dest_tree(),
+        set(&["P/", "P/urgent_a.txt", "J/", "J/autre_a.txt"])
+    );
+}
+
+#[test]
+fn config_cli_rule_order_is_kept_and_wins_over_file() {
+    let json_rules = r#""rules":[{"pattern":"a","folder":"J"}]"#;
+    // --rule-not puis --rule : la règle négative est première.
+    let sb = sandbox();
+    sb.file("a.txt", "x");
+    let out = run_config(
+        &sb,
+        &json_for(&sb, json_rules),
+        &["--rule-not", "zzz", "N", "--rule", "a", "P"],
+    );
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    assert_eq!(sb.dest_tree(), set(&["N/", "N/a.txt"]));
+    // Ordre inverse : --rule d'abord, avant celle du fichier aussi.
+    let sb = sandbox();
+    sb.file("a.txt", "x");
+    let out = run_config(
+        &sb,
+        &json_for(&sb, json_rules),
+        &["--rule", "a", "P", "--rule-not", "zzz", "N"],
+    );
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    assert_eq!(sb.dest_tree(), set(&["P/", "P/a.txt"]));
+}
+
+#[test]
+fn config_cli_rule_alone_is_enough() {
+    let sb = sandbox();
+    sb.file("a.txt", "x");
+    let out = run_config(&sb, &json_for(&sb, r#""dry_run":false"#), &[]);
+    assert_eq!(code(&out), 2);
+    assert!(
+        stderr(&out).contains("Indiquer au moins une règle ou --otherwise."),
+        "{}",
+        stderr(&out)
+    );
+    let out = run_config(
+        &sb,
+        &json_for(&sb, r#""dry_run":false"#),
+        &["--rule", "a", "T"],
+    );
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    assert_eq!(sb.dest_tree(), set(&["T/", "T/a.txt"]));
+}
+
+#[test]
+fn config_cli_excludes_add_to_file_excludes() {
+    let sb = sandbox();
+    sb.file("x.tmp", "x")
+        .file("cache/y.txt", "x")
+        .file("z.txt", "x");
+    let json = json_for(
+        &sb,
+        r#""rules":[{"pattern":"\\.","folder":"T"}],"exclude":["\\.tmp$"]"#,
+    );
+    let out = run_config(&sb, &json, &["--exclude", "^cache/"]);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    assert!(sb.src_tree().contains("x.tmp"), "{:?}", sb.src_tree());
+    assert!(sb.src_tree().contains("cache/y.txt"), "{:?}", sb.src_tree());
+    assert_eq!(sb.dest_tree(), set(&["T/", "T/z.txt"]));
+}
+
+#[test]
+fn config_cli_invalid_regexes_are_refused() {
+    for (args, needle) in [
+        (&["--rule", "(", "X"][..], "Expression régulière invalide"),
+        (
+            &["--exclude", "("][..],
+            "Expression régulière d'exclusion invalide",
+        ),
+    ] {
+        let (sb, json) = override_sandbox("");
+        let out = run_config(&sb, &json, args);
+        assert_eq!(code(&out), 2, "{args:?}: {}", stderr(&out));
+        assert!(stderr(&out).contains(needle), "{args:?}: {}", stderr(&out));
+        assert_eq!(sb.src_tree(), set(&["a.txt"]));
+    }
 }
 
 #[test]

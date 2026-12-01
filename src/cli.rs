@@ -28,7 +28,7 @@ Les fichiers et dossiers cachés (nom commençant par « . ») sont ignorés ; l
 symboliques ne sont pas suivis. Après un déplacement réel, les dossiers d'origine
 vidés par le tri sont supprimés (jamais SOURCE, jamais un dossier non vide).
 --config FICHIER lance le tri décrit par un fichier JSON ; les options données en ligne de commande
-surchargent celles du fichier (--rule, --rule-not et --exclude ne sont pas encore combinables). Clés : source,
+surchargent celles du fichier (--rule et --rule-not passent avant les règles du fichier, --exclude s'ajoute à ses exclusions). Clés : source,
 destination, rules (tableau ordonné de {\"pattern\", \"folder\", \"type\": \"rule\"|\"rule-not\"}),
 otherwise, dry_run et les autres options (voir le README) ; \"command\": \"undo\" annule un tri,
 \"clean\" supprime les originaux conservés (clés : journal, dry_run, format, quiet) ; chemins relatifs au dossier courant.
@@ -368,9 +368,6 @@ pub fn parse_from(args: &[String]) -> Result<Parsed, clap::Error> {
             .map_err(|msg| cmd.error(ErrorKind::ValueValidation, msg))?;
         return match file {
             ConfigFile::Sort(base) => {
-                if let Some(id) = given.iter().find(|id| DEFERRED_IDS.contains(&id.as_str())) {
-                    return Err(refuse(id));
-                }
                 let cli_raw = raw_from_cli(cli, &matches);
                 let merged = overlay(base, cli_raw, &|id| given.iter().any(|g| g == id));
                 build_config(merged)
@@ -447,13 +444,16 @@ const OVERRIDE_IDS: [&str; 18] = [
     "journal",
     "on_conflict",
 ];
-/// Options répétables pas encore combinables avec `--config` (tickets suivants).
-const DEFERRED_IDS: [&str; 3] = ["rule", "rule_not", "exclude"];
+/// Options répétables qui complètent le fichier `--config` (règles avant celles du fichier,
+/// exclusions cumulées).
+#[cfg(test)]
+const MERGE_IDS: [&str; 3] = ["rule", "rule_not", "exclude"];
 /// Options jamais combinables avec `--config`.
 const REFUSED_IDS: [&str; 2] = ["positional", "completions"];
 
 /// Applique les options CLI explicitement données (`explicit(id)`) par-dessus celles du fichier.
-/// Un drapeau ne fait qu'activer ; règles et exclusions du fichier ne sont pas touchées.
+/// Un drapeau ne fait qu'activer. Les règles de la CLI passent avant celles du fichier (la
+/// première satisfaite gagne) ; les exclusions de la CLI s'ajoutent à celles du fichier.
 fn overlay(mut base: RawOptions, cli: RawOptions, explicit: &dyn Fn(&str) -> bool) -> RawOptions {
     macro_rules! scalar {
         ($($id:literal => $field:ident),* $(,)?) => {
@@ -475,6 +475,14 @@ fn overlay(mut base: RawOptions, cli: RawOptions, explicit: &dyn Fn(&str) -> boo
         "dashboard" => dashboard, "name_only" => name_only, "content_only" => content_only,
         "flat" => flat, "compress" => compress, "keep_originals" => keep_originals,
         "quiet" => quiet,
+    }
+    if explicit("rule") || explicit("rule_not") {
+        let mut rules = cli.rules;
+        rules.append(&mut base.rules);
+        base.rules = rules;
+    }
+    if explicit("exclude") {
+        base.exclude.extend(cli.exclude);
     }
     base
 }
@@ -1014,17 +1022,53 @@ mod tests {
     }
 
     #[test]
+    fn overlay_puts_cli_rules_before_file_rules_and_accumulates_excludes() {
+        let r = |p: &str, k: Kind| Rule {
+            pattern: p.into(),
+            folder: p.to_uppercase(),
+            kind: k,
+        };
+        let base = RawOptions {
+            rules: vec![r("f", Kind::Yes)],
+            exclude: vec!["x".into()],
+            ..RawOptions::default()
+        };
+        let cli = RawOptions {
+            rules: vec![r("n", Kind::Not), r("y", Kind::Yes)],
+            exclude: vec!["y".into()],
+            ..RawOptions::default()
+        };
+        let pats = |o: &RawOptions| {
+            o.rules
+                .iter()
+                .map(|x| x.pattern.clone())
+                .collect::<Vec<_>>()
+        };
+        for id in ["rule", "rule_not"] {
+            let out = overlay(base.clone(), cli.clone(), &|x| x == id);
+            assert_eq!(pats(&out), ["n", "y", "f"], "ordre CLI puis fichier ({id})");
+            assert_eq!(out.exclude, ["x"]);
+        }
+        let out = overlay(base.clone(), cli.clone(), &|x| x == "exclude");
+        assert_eq!(pats(&out), ["f"]);
+        assert_eq!(out.exclude, ["x", "y"]);
+        let out = overlay(base, cli, &|_| false);
+        assert_eq!(pats(&out), ["f"]);
+        assert_eq!(out.exclude, ["x"]);
+    }
+
+    #[test]
     fn every_cli_option_is_classified_for_config() {
         for arg in Cli::command().get_arguments() {
             let id = arg.get_id().as_str();
             let known = id == "help"
                 || id == "config"
                 || OVERRIDE_IDS.contains(&id)
-                || DEFERRED_IDS.contains(&id)
+                || MERGE_IDS.contains(&id)
                 || REFUSED_IDS.contains(&id);
             assert!(
                 known,
-                "option --{id} non classée pour --config : l'ajouter à OVERRIDE_IDS, DEFERRED_IDS ou REFUSED_IDS"
+                "option --{id} non classée pour --config : l'ajouter à OVERRIDE_IDS, MERGE_IDS ou REFUSED_IDS"
             );
         }
     }
