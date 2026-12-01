@@ -1134,6 +1134,138 @@ mod tests {
         }
     }
 
+    /// (id clap, clés JSON supplémentaires du fichier de base, arguments CLI qui doivent surcharger).
+    const OVERRIDE_CASES: [(&str, &str, &[&str]); 21] = [
+        ("source", "", &["-s", "cli-src"]),
+        ("destination", "", &["-d", "cli-dst"]),
+        ("otherwise", "", &["--otherwise", "Cli"]),
+        ("dry_run", "", &["-n"]),
+        ("ignore_case", "", &["-i"]),
+        ("hide_unmatched", "", &["-q"]),
+        ("dashboard", "", &["-p"]),
+        ("name_only", "", &["--name-only"]),
+        ("content_only", "", &["--content-only"]),
+        ("flat", "", &["--flat"]),
+        ("compress", "", &["-c"]),
+        (
+            "keep_originals",
+            r#","compress":true"#,
+            &["--keep-originals"],
+        ),
+        ("report", "", &["--report", "cli.json"]),
+        ("verbose", "", &["-v"]),
+        ("quiet", "", &["--quiet"]),
+        ("format", "", &["--format", "json"]),
+        ("journal", "", &["--journal", "cli.jsonl"]),
+        ("on_conflict", "", &["--on-conflict", "rename"]),
+        ("rule", "", &["--rule", "cli", "Cli"]),
+        ("rule_not", "", &["--rule-not", "cli", "Cli"]),
+        ("exclude", "", &["--exclude", "cli"]),
+    ];
+
+    /// Options surchargeables sans test de surcharge de bout en bout, avec la raison (vide : aucune).
+    const OVERRIDE_EXEMPT: [(&str, &str); 0] = [];
+
+    fn parse_with_file(json: &str, args: &[&str]) -> Result<Parsed, clap::Error> {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("conf.json");
+        std::fs::write(&file, json).unwrap();
+        let mut v = vec!["--config", file.to_str().unwrap()];
+        v.extend_from_slice(args);
+        p(&v)
+    }
+
+    fn debug_of(parsed: Result<Parsed, clap::Error>) -> String {
+        match parsed {
+            Ok(Parsed::Run(c)) => format!("{c:?}"),
+            Ok(Parsed::Undo(u)) | Ok(Parsed::Clean(u)) => format!("{u:?}"),
+            Ok(Parsed::Completions(_)) => "completions".into(),
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    #[test]
+    fn every_overridable_option_overrides_the_file_through_parse() {
+        for id in OVERRIDE_IDS.iter().chain(MERGE_IDS.iter()) {
+            assert!(
+                OVERRIDE_CASES.iter().any(|(c, _, _)| c == id)
+                    || OVERRIDE_EXEMPT.iter().any(|(c, _)| c == id),
+                "option --{id} sans test de surcharge : ajouter une ligne à OVERRIDE_CASES ou l'exempter avec raison"
+            );
+        }
+        for (id, extra, args) in OVERRIDE_CASES {
+            let json = format!(
+                r#"{{"source":"file-src","destination":"file-dst","otherwise":"File","rules":[{{"pattern":"f","folder":"F"}}]{extra}}}"#
+            );
+            let from_file = debug_of(parse_with_file(&json, &[]));
+            let merged = debug_of(parse_with_file(&json, args));
+            assert_ne!(
+                merged, from_file,
+                "--{id} donné en CLI ne surcharge pas le fichier"
+            );
+        }
+    }
+
+    #[test]
+    fn every_journal_option_overrides_undo_and_clean_files_through_parse() {
+        for command in ["undo", "clean"] {
+            let json = format!(r#"{{"command":"{command}"}}"#);
+            let from_file = debug_of(parse_with_file(&json, &[]));
+            for (id, args) in [
+                ("journal", &["--journal", "cli.jsonl"][..]),
+                ("dry_run", &["-n"][..]),
+                ("format", &["--format", "json"][..]),
+                ("quiet", &["--quiet"][..]),
+            ] {
+                assert!(JOURNAL_IDS.contains(&id));
+                assert_ne!(
+                    debug_of(parse_with_file(&json, args)),
+                    from_file,
+                    "--{id} ne surcharge pas le fichier {command}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn readme_section_documents_every_overridable_option() {
+        let readme = include_str!("../README.md");
+        let start = readme.find("### 4.1 ").expect("section 4.1 du README");
+        let end = readme[start..]
+            .find("\n---")
+            .map_or(readme.len(), |e| start + e);
+        let section = &readme[start..end];
+        let cmd = Cli::command();
+        for id in OVERRIDE_IDS.iter().chain(MERGE_IDS.iter()) {
+            let arg = cmd.get_arguments().find(|a| a.get_id() == *id).unwrap();
+            let forms: Vec<String> = arg
+                .get_long()
+                .map(|l| format!("--{l}"))
+                .into_iter()
+                .chain(arg.get_short().map(|c| format!("-{c}")))
+                .collect();
+            assert!(
+                forms.iter().any(|f| section.contains(f.as_str())),
+                "option {forms:?} non documentée dans README §4.1"
+            );
+        }
+    }
+
+    #[test]
+    fn config_help_describes_override_and_never_exclusivity() {
+        let help = Cli::command().render_long_help().to_string();
+        assert!(help.contains("surchargent"), "aide sans la surcharge");
+        for text in [help.as_str(), include_str!("../README.md")] {
+            let lower = text.to_lowercase();
+            for banned in ["exclusif", "exclusivité", "aucune autre option"] {
+                assert!(
+                    !lower.contains(banned),
+                    "« {banned} » ne doit plus apparaître (--config se combine avec la CLI)"
+                );
+            }
+        }
+    }
+
     #[test]
     fn every_cli_option_is_classified_for_config() {
         for arg in Cli::command().get_arguments() {

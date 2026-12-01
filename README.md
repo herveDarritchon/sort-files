@@ -246,7 +246,7 @@ sort-files -s ~/Downloads -r facture Factures --flat --on-conflict rename
 | `-c, --compress` | | Convertit images en WebP et audio en OGG. Voir [§7](#7-compression---compress). |
 | `--keep-originals` | | Avec `--compress` : conserve l'original à sa place (aucune économie d'espace) ; la conversion devient annulable par `undo`. Voir [§7](#7-compression---compress). |
 | `--report` | `FICHIER` | Écrit le rapport d'exécution en JSON. Voir [§8](#8-rapport-dexécution). |
-| `--config` | `FICHIER` | Lance le tri (ou `undo`, `clean`) décrit par un fichier JSON (voir [§4.1](#41-fichier-json---config)). Les autres options de la ligne de commande surchargent le fichier (voir §4.1). |
+| `--config` | `FICHIER` | Lance le tri (ou `undo`, `clean`) décrit par un fichier JSON, qui fournit des valeurs par défaut : les options de la ligne de commande les surchargent (précédence et limites : [§4.1](#41-fichier-json---config)). |
 | `clean` | `[JOURNAL]` | Sous-commande : supprime les originaux conservés par `--keep-originals`. Voir [§8.7](#87-supprimer-les-originaux-conservés-sort-files-clean). |
 | `undo` | `[JOURNAL]` | Sous-commande : annule une exécution à partir de son journal. Voir [§8.6](#86-annuler-un-tri-sort-files-undo). |
 | `--completions` | `SHELL` | Affiche le script de complétion et quitte. |
@@ -262,7 +262,29 @@ sort-files [options] SOURCE DESTINATION     # équivaut à --source SOURCE --des
 
 ### 4.1 Fichier JSON (`--config`)
 
-`sort-files --config tri.json` exécute l'action décrite par le fichier, avec les mêmes validations que la ligne de commande. Les options données en ligne de commande **surchargent** celles du fichier (`sort-files --config tri.json -n`) ; seules les options explicitement passées surchargent, et un drapeau ne peut qu'activer (pas de désactivation d'une valeur `true` du fichier). Les validations portent sur le résultat fusionné. `--rule` et `--rule-not` complètent les règles du fichier (ils passent **avant**, dans l'ordre de la ligne de commande : la première règle satisfaite gagne) et `--exclude` s'ajoute aux exclusions du fichier. La syntaxe `SOURCE DESTINATION` et `--completions` sont refusées avec `--config` ; avec un fichier `undo`/`clean`, seules `--journal`, `-n`, `--format` et `--quiet` surchargent le fichier, toute autre option est refusée (code `2`). Chaque option de la ligne de commande a sa clé JSON (voir le tableau ci-dessous) ; un test automatique garantit cette parité.
+`sort-files --config tri.json` exécute l'action décrite par le fichier, avec les mêmes validations que la ligne de commande. Le fichier fournit des **valeurs par défaut** ; la ligne de commande les **surcharge**. Chaque option de la ligne de commande a sa clé JSON (voir le tableau ci-dessous) ; un test automatique garantit cette parité, et un autre que chaque option surcharge bien le fichier.
+
+##### Précédence : la ligne de commande l'emporte sur le fichier
+
+1. Seule une option **explicitement passée** surcharge ; les autres gardent la valeur du fichier (les valeurs par défaut de la CLI, comme `--format text`, n'écrasent jamais le fichier).
+2. `--rule` et `--rule-not` **complètent** les règles du fichier : elles passent **avant**, dans l'ordre de la ligne de commande, et la première règle satisfaite gagne.
+3. `--exclude` **s'ajoute** aux exclusions du fichier (cumul).
+4. Les validations portent sur le résultat **fusionné** : mêmes messages et même code de sortie `2` qu'en ligne de commande seule.
+
+```sh
+sort-files --config tri.json -n                          # simule le tri décrit par le fichier
+sort-files --config tri.json -p --on-conflict rename     # tableau de bord, conflits renommés
+sort-files --config tri.json --rule urgent Prioritaire   # règle testée avant celles du fichier
+sort-files --config tri.json --exclude '^cache/'         # exclusion ajoutée à celles du fichier
+sort-files --config undo.json -n                         # simule l'annulation décrite par le fichier
+```
+
+**Limites**
+
+- Un drapeau (`-n`, `-i`, `-p`, `--flat`, `-c`…) ne peut qu'**activer** : il ne désactive pas une valeur `true` du fichier. Pour obtenir le comportement inverse, retirer ou passer à `false` la clé dans le fichier.
+- La syntaxe `SOURCE DESTINATION` et `--completions` sont refusées avec `--config`.
+- Avec un fichier `undo` ou `clean`, seules `--journal`, `-n`, `--format` et `--quiet` surchargent le fichier ; toute option de tri (`--rule`, `--source`, `--compress`…) est refusée avec un message qui nomme la commande (code `2`, rien n'est touché).
+- Une règle ou une exclusion du fichier ne peut pas être retirée depuis la ligne de commande.
 
 **Tri** (`command` absent ou `"sort"`) — exemple complet :
 
@@ -315,14 +337,14 @@ Avec `undo` et `clean`, `journal` désigne le journal **à lire** (absent = le p
 | (sous-commande `undo`, `clean`) | `command` | `sort` (défaut), `undo`, `clean` | Autre valeur refusée. |
 | `-s, --source` | `source` | texte | |
 | `-d, --destination` | `destination` | texte | |
-| `-r, --rule` / `--rule-not` | `rules` | tableau **ordonné** de `{ "pattern", "folder", "type" }` | `type` : `rule` (défaut) ou `rule-not` ; la première règle satisfaite gagne. |
+| `-r, --rule` / `--rule-not` | `rules` | tableau **ordonné** de `{ "pattern", "folder", "type" }` | `type` : `rule` (défaut) ou `rule-not` ; la première règle satisfaite gagne. En CLI avec `--config` : placées **avant** celles du fichier. |
 | `--otherwise` | `otherwise` | texte | |
 | `-n, --dry-run` | `dry_run` | booléen | Aussi valable avec `undo` et `clean`. |
 | `-i, --ignore-case` | `ignore_case` | booléen | |
 | `--name-only` | `name_only` | booléen | Refusé avec `content_only`. |
 | `--content-only` | `content_only` | booléen | Refusé avec `name_only`. |
 | `--flat` | `flat` | booléen | |
-| `--exclude` | `exclude` | tableau de motifs regex | Ordre conservé. |
+| `--exclude` | `exclude` | tableau de motifs regex | Ordre conservé. En CLI avec `--config` : **ajoutées** à celles du fichier. |
 | `-c, --compress` | `compress` | booléen | |
 | `--keep-originals` | `keep_originals` | booléen | Exige `compress` (code `2` sinon). |
 | `--on-conflict` | `on_conflict` | `skip` (défaut), `rename`, `overwrite-older` | Casse respectée. |
