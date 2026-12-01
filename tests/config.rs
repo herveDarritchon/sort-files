@@ -1045,8 +1045,11 @@ fn help_mentions_config_file_mode() {
     let out = run_in(sb.tmp.path(), &["--help"]);
     assert_eq!(code(&out), 0);
     let h = stdout(&out);
-    for needle in ["--config", "command", "undo", "clean"] {
+    for needle in ["--config", "command", "undo", "clean", "surchargent"] {
         assert!(h.contains(needle), "{needle} absent de l'aide");
+    }
+    for banned in ["exclusif", "exclusivité"] {
+        assert!(!h.to_lowercase().contains(banned), "{banned} dans l'aide");
     }
 }
 
