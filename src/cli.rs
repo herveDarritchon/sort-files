@@ -28,7 +28,7 @@ Les fichiers et dossiers cachés (nom commençant par « . ») sont ignorés ; l
 symboliques ne sont pas suivis. Après un déplacement réel, les dossiers d'origine
 vidés par le tri sont supprimés (jamais SOURCE, jamais un dossier non vide).
 --config FICHIER lance le tri décrit par un fichier JSON ; les options données en ligne de commande
-surchargent celles du fichier (--rule et --rule-not passent avant les règles du fichier, --exclude s'ajoute à ses exclusions). Clés : source,
+surchargent celles du fichier (avec undo/clean : seulement --journal, -n, --format, --quiet ; --rule et --rule-not passent avant les règles du fichier, --exclude s'ajoute à ses exclusions). Clés : source,
 destination, rules (tableau ordonné de {\"pattern\", \"folder\", \"type\": \"rule\"|\"rule-not\"}),
 otherwise, dry_run et les autres options (voir le README) ; \"command\": \"undo\" annule un tri,
 \"clean\" supprime les originaux conservés (clés : journal, dry_run, format, quiet) ; chemins relatifs au dossier courant.
@@ -350,35 +350,52 @@ pub fn parse_from(args: &[String]) -> Result<Parsed, clap::Error> {
             })
             .collect();
         let snapshot = cmd.clone();
-        let refuse = |id: &str| {
-            let name = snapshot
+        let opt_name = |id: &str| {
+            snapshot
                 .get_arguments()
                 .find(|a| a.get_id() == id)
                 .and_then(|a| a.get_long())
-                .map_or("SOURCE DESTINATION".to_string(), |l| format!("--{l}"));
+                .map_or("SOURCE DESTINATION".to_string(), |l| format!("--{l}"))
+        };
+        let refuse = |id: &str| {
             snapshot.clone().error(
                 ErrorKind::ValueValidation,
-                format!("« {name} » ne peut pas être combinée avec --config."),
+                format!(
+                    "« {} » ne peut pas être combinée avec --config.",
+                    opt_name(id)
+                ),
             )
+        };
+        // `undo` / `clean` : seules les options communes surchargent, le reste est refusé.
+        let journal_command = |name: &str, base: UndoConfig, cli_raw: &RawOptions| {
+            if let Some(id) = given.iter().find(|id| !JOURNAL_IDS.contains(&id.as_str())) {
+                return Err(snapshot.clone().error(
+                    ErrorKind::ValueValidation,
+                    format!(
+                        "« {} » n'est pas utilisable avec command « {name} » (options admises : --journal, --dry-run, --format, --quiet).",
+                        opt_name(id)
+                    ),
+                ));
+            }
+            Ok(overlay_journal_command(base, cli_raw, &|id| {
+                given.iter().any(|g| g == id)
+            }))
         };
         if let Some(id) = given.iter().find(|id| REFUSED_IDS.contains(&id.as_str())) {
             return Err(refuse(id));
         }
         let file = crate::config_file::load(&path)
             .map_err(|msg| cmd.error(ErrorKind::ValueValidation, msg))?;
+        let cli_raw = raw_from_cli(cli, &matches);
         return match file {
             ConfigFile::Sort(base) => {
-                let cli_raw = raw_from_cli(cli, &matches);
                 let merged = overlay(base, cli_raw, &|id| given.iter().any(|g| g == id));
                 build_config(merged)
                     .map(|c| Parsed::Run(Box::new(c)))
                     .map_err(|msg| cmd.error(ErrorKind::ValueValidation, msg))
             }
-            ConfigFile::Undo(_) | ConfigFile::Clean(_) if !given.is_empty() => {
-                Err(refuse(&given[0]))
-            }
-            ConfigFile::Undo(undo) => Ok(Parsed::Undo(undo)),
-            ConfigFile::Clean(clean) => Ok(Parsed::Clean(clean)),
+            ConfigFile::Undo(base) => journal_command("undo", base, &cli_raw).map(Parsed::Undo),
+            ConfigFile::Clean(base) => journal_command("clean", base, &cli_raw).map(Parsed::Clean),
         };
     }
     if let Some(shell) = cli.completions {
@@ -450,6 +467,26 @@ const OVERRIDE_IDS: [&str; 18] = [
 const MERGE_IDS: [&str; 3] = ["rule", "rule_not", "exclude"];
 /// Options jamais combinables avec `--config`.
 const REFUSED_IDS: [&str; 2] = ["positional", "completions"];
+
+/// Options CLI qui surchargent un fichier `undo` / `clean`.
+const JOURNAL_IDS: [&str; 4] = ["journal", "dry_run", "format", "quiet"];
+
+/// Surcharge d'un fichier `undo` / `clean` par les options CLI explicitement données.
+fn overlay_journal_command(
+    mut base: UndoConfig,
+    cli: &RawOptions,
+    explicit: &dyn Fn(&str) -> bool,
+) -> UndoConfig {
+    if explicit("journal") {
+        base.journal = cli.journal.clone();
+    }
+    if explicit("format") {
+        base.format = cli.format;
+    }
+    base.dry_run |= explicit("dry_run");
+    base.quiet |= explicit("quiet");
+    base
+}
 
 /// Applique les options CLI explicitement données (`explicit(id)`) par-dessus celles du fichier.
 /// Un drapeau ne fait qu'activer. Les règles de la CLI passent avant celles du fichier (la
@@ -1055,6 +1092,46 @@ mod tests {
         let out = overlay(base, cli, &|_| false);
         assert_eq!(pats(&out), ["f"]);
         assert_eq!(out.exclude, ["x"]);
+    }
+
+    #[test]
+    fn overlay_journal_command_applies_only_explicit_options() {
+        let base = UndoConfig {
+            journal: Some("file.jsonl".into()),
+            dry_run: false,
+            format: Format::Json,
+            quiet: true,
+        };
+        let cli = RawOptions {
+            journal: Some("cli.jsonl".into()),
+            dry_run: true,
+            format: Format::Text,
+            quiet: false,
+            ..RawOptions::default()
+        };
+        let out = overlay_journal_command(base.clone(), &cli, &|_| false);
+        assert_eq!(format!("{out:?}"), format!("{base:?}"));
+        let out = overlay_journal_command(base.clone(), &cli, &|x| x == "journal");
+        assert_eq!(out.journal.as_deref(), Some("cli.jsonl"));
+        assert!(!out.dry_run && out.format == Format::Json);
+        let out = overlay_journal_command(base.clone(), &cli, &|x| x == "format");
+        assert!(out.format == Format::Text && out.quiet);
+        let out = overlay_journal_command(base, &cli, &|x| x == "dry_run" || x == "quiet");
+        assert!(out.dry_run && out.quiet);
+    }
+
+    #[test]
+    fn journal_ids_exist_in_every_command() {
+        for id in JOURNAL_IDS {
+            assert!(OVERRIDE_IDS.contains(&id), "{id} absent de OVERRIDE_IDS");
+            for cmd in [undo_command(), clean_command()] {
+                assert!(
+                    cmd.get_arguments().any(|a| a.get_id() == id),
+                    "{id} absent de {}",
+                    cmd.get_name()
+                );
+            }
+        }
     }
 
     #[test]

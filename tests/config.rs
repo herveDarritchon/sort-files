@@ -251,11 +251,11 @@ fn config_refuses_options_that_cannot_be_combined() {
         );
         assert_eq!(sb.src_tree(), set(&["a.txt"]));
     }
-    // Fichier undo : toute option CLI (y compris --rule) reste refusée pour l'instant.
+    // Fichier undo : une option de tri reste refusée.
     let out = run_config(&sb, r#"{"command":"undo"}"#, &["--rule", "x", "Y"]);
     assert_eq!(code(&out), 2);
     assert!(
-        stderr(&out).contains("ne peut pas être combinée avec --config"),
+        stderr(&out).contains("n'est pas utilisable avec command « undo »"),
         "{}",
         stderr(&out)
     );
@@ -1047,5 +1047,134 @@ fn help_mentions_config_file_mode() {
     let h = stdout(&out);
     for needle in ["--config", "command", "undo", "clean"] {
         assert!(h.contains(needle), "{needle} absent de l'aide");
+    }
+}
+
+fn run_cmd_config(sb: &Sandbox, command: &str, extra: &str, args: &[&str]) -> std::process::Output {
+    let f = sb.tmp.path().join("cmd.json");
+    write(
+        &f,
+        format!(r#"{{"command":"{command}"{extra}}}"#).as_bytes(),
+    );
+    run_in(
+        sb.tmp.path(),
+        &[&["--config", f.to_str().unwrap()], args].concat(),
+    )
+}
+
+fn sorted_with_journal() -> Sandbox {
+    let sb = sandbox();
+    sb.file("a.txt", "alpha");
+    let json = json_for(
+        &sb,
+        r#""rules":[{"pattern":"txt","folder":"T"}],"journal":"run.jsonl""#,
+    );
+    assert_eq!(code(&run_config(&sb, &json, &[])), 0);
+    sb
+}
+
+#[test]
+fn config_undo_cli_dry_run_overrides_file() {
+    let sb = sorted_with_journal();
+    let out = run_cmd_config(&sb, "undo", r#","journal":"run.jsonl""#, &["-n"]);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    assert!(
+        stdout(&out).contains("restaurations prévues"),
+        "{}",
+        stdout(&out)
+    );
+    assert_eq!(sb.src_tree(), set(&[]));
+    // Sans option CLI : restauration réelle.
+    let out = run_cmd_config(&sb, "undo", r#","journal":"run.jsonl""#, &[]);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    assert_eq!(sb.src_tree(), set(&["a.txt"]));
+}
+
+#[test]
+fn config_undo_cli_format_quiet_and_journal_override_file() {
+    let sb = sorted_with_journal();
+    let out = run_cmd_config(
+        &sb,
+        "undo",
+        r#","journal":"absent.jsonl","dry_run":true"#,
+        &["--journal", "run.jsonl", "--format", "json"],
+    );
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    for l in stdout(&out).lines() {
+        serde_json::from_str::<serde_json::Value>(l).unwrap_or_else(|e| panic!("{l:?} : {e}"));
+    }
+    let out = run_cmd_config(
+        &sb,
+        "undo",
+        r#","dry_run":true"#,
+        &["--quiet", "--journal", "run.jsonl"],
+    );
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    assert!(!stdout(&out).contains("Journal :"), "{}", stdout(&out));
+}
+
+#[test]
+fn config_undo_cli_without_journal_anywhere_uses_latest() {
+    let sb = sandbox();
+    sb.file("a.txt", "alpha");
+    let json = json_for(&sb, r#""rules":[{"pattern":"txt","folder":"T"}]"#);
+    assert_eq!(code(&run_config(&sb, &json, &[])), 0);
+    let out = run_cmd_config(&sb, "undo", "", &["-n"]);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    assert_eq!(sb.src_tree(), set(&[]));
+    let out = run_cmd_config(&sb, "clean", "", &["-n"]);
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+}
+
+#[test]
+fn config_clean_cli_overrides_file() {
+    let sb = sorted_with_journal();
+    // Le journal du fichier est introuvable : même échec qu'en CLI seule.
+    let out = run_cmd_config(&sb, "clean", r#","journal":"absent.jsonl""#, &["-n"]);
+    assert_eq!(code(&out), 2, "{}{}", stdout(&out), stderr(&out));
+    // `--journal` en CLI l'emporte, `--format json` aussi.
+    let out = run_cmd_config(
+        &sb,
+        "clean",
+        r#","journal":"absent.jsonl""#,
+        &["--journal", "run.jsonl", "--format", "json"],
+    );
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    for l in stdout(&out).lines() {
+        serde_json::from_str::<serde_json::Value>(l).unwrap_or_else(|e| panic!("{l:?} : {e}"));
+    }
+    let out = run_cmd_config(
+        &sb,
+        "clean",
+        r#","journal":"run.jsonl""#,
+        &["-n", "--quiet"],
+    );
+    assert_eq!(code(&out), 0, "{}{}", stdout(&out), stderr(&out));
+    assert_eq!(sb.dest_tree(), set(&["T/", "T/a.txt"]));
+}
+
+#[test]
+fn config_undo_and_clean_refuse_sort_options_from_cli() {
+    for command in ["undo", "clean"] {
+        let sb = sorted_with_journal();
+        let before = (sb.src_tree(), sb.dest_tree());
+        for args in [
+            &["--rule", "x", "Y"][..],
+            &["--source", "s"][..],
+            &["--compress"][..],
+            &["--exclude", "x"][..],
+            &["SRC", "DEST"][..],
+            &["--completions", "bash"][..],
+        ] {
+            let out = run_cmd_config(&sb, command, r#","journal":"run.jsonl""#, args);
+            assert_eq!(code(&out), 2, "{command} {args:?}: {}", stderr(&out));
+            assert!(
+                stderr(&out).contains("n'est pas utilisable avec command")
+                    || stderr(&out).contains("ne peut pas être combinée avec --config"),
+                "{command} {args:?}: {}",
+                stderr(&out)
+            );
+            assert_eq!((sb.src_tree(), sb.dest_tree()), before);
+        }
     }
 }
