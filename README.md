@@ -246,7 +246,7 @@ sort-files -s ~/Downloads -r facture Factures --flat --on-conflict rename
 | `-c, --compress` | | Convertit images en WebP et audio en OGG. Voir [§7](#7-compression---compress). |
 | `--keep-originals` | | Avec `--compress` : conserve l'original à sa place (aucune économie d'espace) ; la conversion devient annulable par `undo`. Voir [§7](#7-compression---compress). |
 | `--report` | `FICHIER` | Écrit le rapport d'exécution en JSON. Voir [§8](#8-rapport-dexécution). |
-| `--config` | `FICHIER` | Lance le tri (ou `undo`, `clean`) décrit par un fichier JSON (voir [§4.1](#41-fichier-json---config)). **Exclusif** : refusé avec toute autre option ou argument. |
+| `--config` | `FICHIER` | Lance le tri (ou `undo`, `clean`) décrit par un fichier JSON (voir [§4.1](#41-fichier-json---config)). Les autres options de la ligne de commande surchargent le fichier (voir §4.1). |
 | `clean` | `[JOURNAL]` | Sous-commande : supprime les originaux conservés par `--keep-originals`. Voir [§8.7](#87-supprimer-les-originaux-conservés-sort-files-clean). |
 | `undo` | `[JOURNAL]` | Sous-commande : annule une exécution à partir de son journal. Voir [§8.6](#86-annuler-un-tri-sort-files-undo). |
 | `--completions` | `SHELL` | Affiche le script de complétion et quitte. |
@@ -262,7 +262,7 @@ sort-files [options] SOURCE DESTINATION     # équivaut à --source SOURCE --des
 
 ### 4.1 Fichier JSON (`--config`)
 
-`sort-files --config tri.json` exécute l'action décrite par le fichier, avec les mêmes validations que la ligne de commande. `--config` ne se combine avec **aucune** autre option ni argument (code `2`). Chaque option de la ligne de commande a sa clé JSON (voir le tableau ci-dessous) ; un test automatique garantit cette parité.
+`sort-files --config tri.json` exécute l'action décrite par le fichier, avec les mêmes validations que la ligne de commande. Les options données en ligne de commande **surchargent** celles du fichier (`sort-files --config tri.json -n`) ; seules les options explicitement passées surchargent, et un drapeau ne peut qu'activer (pas de désactivation d'une valeur `true` du fichier). Les validations portent sur le résultat fusionné. Pour l'instant, `--rule`, `--rule-not`, `--exclude`, la syntaxe `SOURCE DESTINATION`, `--completions` et toute option avec un fichier `undo`/`clean` sont refusés avec `--config` (code `2`). Chaque option de la ligne de commande a sa clé JSON (voir le tableau ci-dessous) ; un test automatique garantit cette parité.
 
 **Tri** (`command` absent ou `"sort"`) — exemple complet :
 
