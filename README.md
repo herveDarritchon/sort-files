@@ -41,7 +41,7 @@ Fonctions principales :
 |---|---|---|
 | Rust **1.88 ou plus récent** (édition 2024) + `cargo` | oui | compilation |
 | `cwebp` (paquet *webp*) | seulement avec `--compress` | conversion des images en WebP |
-| `ffmpeg` compilé avec **libopus** | seulement avec `--compress` | conversion de l'audio en OGG |
+| `ffmpeg` compilé avec **libopus**, et `ffprobe` (livré avec ffmpeg) | seulement avec `--compress` | conversion de l'audio en Ogg/Opus ; `ffprobe` examine le codec et le débit des fichiers audio |
 
 Installer Rust (si absent) :
 
@@ -69,6 +69,7 @@ Vérifier :
 cargo --version
 cwebp -version
 ffmpeg -hide_banner -encoders | grep -i opus     # doit afficher libopus
+ffprobe -version
 ```
 
 ### 1.2 Compiler et installer
@@ -244,6 +245,10 @@ sort-files -s ~/Downloads -r facture Factures --flat --on-conflict rename
 | `--content-only` | | Cherche uniquement dans le contenu texte. |
 | `--flat` | | Ne conserve pas les sous-dossiers de `SOURCE`. |
 | `-c, --compress` | | Convertit images en WebP et audio en OGG. Voir [§7](#7-compression---compress). |
+| `--audio-bitrate` | `BITRATE` | Avec `--compress` : débit audio cible, `64k` (kbit/s) ou `64000` (bit/s), de `6k` à `510k`. Défaut `192k`. Voir [§7](#7-compression---compress). |
+| `--audio-vbr` | `off`\|`on`\|`constrained` | Avec `--compress` : mode de débit variable d'Opus. Défaut : celui de libopus (`on`). |
+| `--audio-compression-level` | `0`–`10` | Avec `--compress` : effort d'encodage Opus (vitesse ↔ qualité à débit égal). **Ce n'est pas un pourcentage de réduction de taille.** Défaut : celui de libopus. |
+| `--audio-channels` | `1`\|`2` | Avec `--compress` : nombre de canaux de sortie. Défaut : ceux de la source. |
 | `--keep-originals` | | Avec `--compress` : conserve l'original à sa place (aucune économie d'espace) ; la conversion devient annulable par `undo`. Voir [§7](#7-compression---compress). |
 | `--report` | `FICHIER` | Écrit le rapport d'exécution en JSON. Voir [§8](#8-rapport-dexécution). |
 | `--config` | `FICHIER` | Lance le tri (ou `undo`, `clean`) décrit par un fichier JSON, qui fournit des valeurs par défaut : les options de la ligne de commande les surchargent (précédence et limites : [§4.1](#41-fichier-json---config)). |
@@ -305,6 +310,10 @@ sort-files --config undo.json -n                         # simule l'annulation d
   "exclude": ["\\.tmp$", "^cache/"],
   "compress": true,
   "keep_originals": true,
+  "audio_bitrate": "64k",
+  "audio_vbr": "off",
+  "audio_compression_level": 10,
+  "audio_channels": 2,
   "on_conflict": "rename",
   "report": "rapports/tri.json",
   "journal": "tri.jsonl",
@@ -347,6 +356,10 @@ Avec `undo` et `clean`, `journal` désigne le journal **à lire** (absent = le p
 | `--exclude` | `exclude` | tableau de motifs regex | Ordre conservé. En CLI avec `--config` : **ajoutées** à celles du fichier. |
 | `-c, --compress` | `compress` | booléen | |
 | `--keep-originals` | `keep_originals` | booléen | Exige `compress` (code `2` sinon). |
+| `--audio-bitrate` | `audio_bitrate` | texte (`"64k"`) ou entier en bit/s | Exige `compress` (code `2` sinon). Défaut `192k`. |
+| `--audio-vbr` | `audio_vbr` | `off`, `on`, `constrained` | Exige `compress`. |
+| `--audio-compression-level` | `audio_compression_level` | entier de 0 à 10 | Exige `compress`. Effort d'encodage, pas un taux de réduction. |
+| `--audio-channels` | `audio_channels` | `1` ou `2` | Exige `compress`. |
 | `--on-conflict` | `on_conflict` | `skip` (défaut), `rename`, `overwrite-older` | Casse respectée. |
 | `--report` | `report` | chemin | Mêmes validations de chemin que la CLI. |
 | `--journal` | `journal` | chemin | Mêmes validations que la CLI (tri) ; journal à lire (`undo`, `clean`). |
@@ -456,10 +469,10 @@ Au lieu de simplement déplacer, l'outil **change le format** des images et de l
 | Type | Extensions source | Format final | Méthode |
 |---|---|---|---|
 | Image | `png`, `jpg`, `jpeg`, `tif`, `tiff` | `.webp` | WebP **sans perte** (`cwebp -lossless`) |
-| Audio | `mp3`, `wav`, `flac`, `m4a`, `aac`, `aif`, `aiff`, `wma` | `.ogg` | Opus 192 kbit/s dans un conteneur Ogg (`ffmpeg`, libopus) |
+| Audio | `mp3`, `wav`, `flac`, `m4a`, `aac`, `aif`, `aiff`, `wma`, `opus`, `ogg` | `.ogg` | Opus dans un conteneur Ogg (`ffmpeg`, libopus), 192 kbit/s par défaut, configurable (voir ci-dessous) |
 | Autres | texte, PDF, DOCX, etc. | inchangé | déplacement simple |
 
-Les extensions sont reconnues sans tenir compte de la casse. Ne sont **pas** converties : `gif` (animations), `webp`, `ogg`, `opus`, `bmp`.
+Les extensions sont reconnues sans tenir compte de la casse. Ne sont **pas** converties : `gif` (animations), `webp`, `bmp`.
 
 Règles de fonctionnement :
 
@@ -475,12 +488,53 @@ Pour supprimer les originaux plus tard, en 2 temps, utiliser `sort-files clean` 
 
 > ⚠️ **Sans `--keep-originals`, une conversion n'est pas annulable** : l'original est supprimé et `sort-files undo` ne peut pas le restaurer (`[NON ANNULABLE]`). Avec l'option, `undo` retire le fichier converti (voir [§8.6](#86-annuler-un-tri-sort-files-undo)).
 
+#### Compression audio : débit, VBR, effort, canaux
+
+Le format de sortie est toujours **Opus (codec) dans Ogg (conteneur)**, extension `.ogg`. Trois notions distinctes :
+
+- le **débit cible** (`--audio-bitrate`) est le principal levier de réduction du poids ;
+- le **mode VBR** (`--audio-vbr`) règle la façon dont le débit varie autour de la cible (`off` = débit constant) ;
+- l'**effort de compression** (`--audio-compression-level`, 0–10) règle le temps de calcul passé par l'encodeur pour la qualité à débit égal : ce n'est **pas** un pourcentage de réduction de taille.
+
+Sans ces options, le comportement reste celui des versions précédentes (192 kbit/s, réglages libopus). Les options `--audio-*` exigent `--compress` (code `2` sinon).
+
+```sh
+sort-files --source assets/musics --name-only --ignore-case \
+  --rule '\.(opus|ogg|mp3|wav|flac)$' ~/Downloads/musics-optimized \
+  --compress --audio-bitrate 64k --audio-vbr off --audio-compression-level 10 \
+  --audio-channels 2 --keep-originals --dashboard
+```
+
+Chaque fichier audio est d'abord **examiné** (`ffprobe`) : l'extension ne présume ni du codec ni du conteneur. Stratégie retenue :
+
+| Source | Condition | Action |
+|---|---|---|
+| `.ogg` / `.opus` déjà Opus dans Ogg | débit ≤ cible + 10 % et canaux conformes | `.ogg` : **déplacé tel quel** (« déjà optimisé », aucune perte) ; `.opus` : **remuxé** vers `.ogg` sans réencodage (`-c:a copy`) |
+| tout autre cas (MP3, WAV, FLAC, Ogg Vorbis, Opus plus lourd que la cible…) | | **réencodé** en Opus au débit demandé |
+
+Si le réencodage n'est pas plus petit que l'original, l'original est déplacé tel quel ; pour un `.opus` dont le flux est déjà Opus/Ogg, un remuxage sans perte vers `.ogg` est alors tenté en priorité (accepté s'il n'excède pas l'original de plus de 1 %). Sinon, l'original est conservé avec son extension d'origine et un **avertissement** est émis. Un remuxage n'est pas une compression : il ne garantit aucune économie significative.
+
+Tailles indicatives (valeurs **théoriques**, calculées à débit constant, hors surcoût du conteneur) :
+
+| Débit | Taille pour 1 heure | Taille pour 4 heures |
+|---|---:|---:|
+| 192 kbit/s | 86,4 Mo | 345,6 Mo |
+| 128 kbit/s | 57,6 Mo | 230,4 Mo |
+| 96 kbit/s | 43,2 Mo | 172,8 Mo |
+| 64 kbit/s | 28,8 Mo | 115,2 Mo |
+| 48 kbit/s | 21,6 Mo | 86,4 Mo |
+| 32 kbit/s | 14,4 Mo | 57,6 Mo |
+
+> ⚠️ **Réencoder un format déjà avec perte (MP3, AAC, Opus, Vorbis…) dégrade encore la qualité**, et chaque nouvelle passe cumule les pertes. Conserver les originaux (`--keep-originals`) et ne réencoder qu'une fois, depuis la meilleure source disponible. Réencoder un Opus à un débit plus élevé que le sien n'améliore rien et alourdit le fichier.
+
+Le bilan (`COMPRESSION AUDIO` du dashboard et objet `audio` du rapport JSON) indique fichiers réencodés, remuxés, déjà optimisés, ignorés, en erreur, tailles avant/après **mesurées** et paramètres d'encodage. En simulation, aucune taille n'est estimée. Avec `--keep-originals`, la réduction porte sur les fichiers produits mais **l'espace disque économisé reste nul** tant que les originaux ne sont pas supprimés (`sort-files clean`).
+
 À savoir :
 
 - L'image WebP est **sans perte** visuelle ; l'audio est **avec perte** (tout OGG l'est) mais à un débit élevé. La conversion d'un MP3 ou d'un AAC (déjà avec perte) vers Opus est un **transcodage avec perte vers avec perte**.
 - Si l'audio doit rester strictement sans perte, ne pas utiliser `--compress` sur ces fichiers.
 - Un `.ogg` Opus est lu par les lecteurs récents ; de très vieux lecteurs peuvent ne pas le décoder.
-- Hors simulation, `cwebp` et `ffmpeg` doivent être présents dans le `PATH`, sinon l'outil s'arrête avant tout traitement (code 2). En simulation, ils ne sont pas requis.
+- Hors simulation, `cwebp`, `ffmpeg` et `ffprobe` doivent être présents dans le `PATH`, sinon l'outil s'arrête avant tout traitement (code 2). En simulation, ils ne sont pas requis.
 - La conversion est séquentielle.
 - Le classement (règles) se fait sur le fichier **d'origine**, avant conversion.
 - En simulation, les lignes sont suffixées `(converti)` et le gain n'est pas calculable (affiché `—`).
@@ -521,6 +575,7 @@ Remplace les logs individuels par :
 - des cartes : fichiers déplacés (ou prévus), non classés, conflits, erreurs, **volume traité**, **durée et débit**, et **gain de compression** avec `--compress` ;
 - un **bilan par destination** : nombre de fichiers, conflits, erreurs, volume (et convertis / conservés avec `--compress`) ;
 - les sections **PAR TYPE** (top 5 des extensions : nombre et volume), **NON CLASSÉS PAR TYPE**, **MEILLEURS GAINS** (top 5 de la compression) ;
+- avec `--compress` et de l'audio : une section **COMPRESSION AUDIO** (voir [§7](#7-compression---compress)) et, le cas échéant, **AVERTISSEMENTS** ;
 - en fin d'exécution, les **détails des conflits et des erreurs** (source, cible, cause).
 
 Rendu :

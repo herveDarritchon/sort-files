@@ -1,9 +1,10 @@
 //! Lecture d'un fichier de configuration JSON (`--config`) vers des `RawOptions`.
 
 use crate::cli::{CleanConfig, Format, Kind, OnConflict, RawOptions, Rule, UndoConfig, text};
+use crate::convert::Vbr;
 use serde_json::{Map, Value};
 
-const KEYS: [&str; 21] = [
+const KEYS: [&str; 25] = [
     "command",
     "source",
     "destination",
@@ -17,6 +18,10 @@ const KEYS: [&str; 21] = [
     "exclude",
     "compress",
     "keep_originals",
+    "audio_bitrate",
+    "audio_vbr",
+    "audio_compression_level",
+    "audio_channels",
     "on_conflict",
     "report",
     "journal",
@@ -32,7 +37,7 @@ const RULE_KEYS: [&str; 3] = ["pattern", "folder", "type"];
 /// Contenu d'un fichier `--config` : un tri, l'annulation d'un tri, ou le nettoyage des originaux.
 #[derive(Debug)]
 pub enum ConfigFile {
-    Sort(RawOptions),
+    Sort(Box<RawOptions>),
     Undo(UndoConfig),
     Clean(CleanConfig),
 }
@@ -55,7 +60,7 @@ fn parse(content: &str) -> Result<ConfigFile, String> {
     };
     check_keys(&obj, &KEYS, "")?;
     match opt_text(&obj, "command")?.as_deref() {
-        None | Some("sort") => parse_sort(&obj).map(ConfigFile::Sort),
+        None | Some("sort") => parse_sort(&obj).map(|raw| ConfigFile::Sort(Box::new(raw))),
         Some("undo") => parse_journal_command(&obj, "undo").map(ConfigFile::Undo),
         Some("clean") => parse_journal_command(&obj, "clean").map(ConfigFile::Clean),
         Some(other) => Err(format!(
@@ -107,6 +112,30 @@ fn parse_sort(obj: &Map<String, Value>) -> Result<RawOptions, String> {
     raw.flat = bool_field(obj, "flat")?;
     raw.compress = bool_field(obj, "compress")?;
     raw.keep_originals = bool_field(obj, "keep_originals")?;
+    raw.audio_bitrate = match obj.get("audio_bitrate") {
+        None => None,
+        Some(Value::Number(n)) if n.is_u64() => Some(n.to_string()),
+        Some(Value::String(_)) => opt_text(obj, "audio_bitrate")?,
+        Some(_) => {
+            return Err(
+                "« audio_bitrate » doit être une chaîne (ex. \"64k\") ou un entier en bit/s."
+                    .into(),
+            );
+        }
+    };
+    raw.audio_vbr = match opt_text(obj, "audio_vbr")?.as_deref() {
+        None => None,
+        Some("off") => Some(Vbr::Off),
+        Some("on") => Some(Vbr::On),
+        Some("constrained") => Some(Vbr::Constrained),
+        Some(other) => {
+            return Err(format!(
+                "« audio_vbr » invalide « {other} » (attendu : off, on ou constrained)."
+            ));
+        }
+    };
+    raw.audio_compression_level = small_int(obj, "audio_compression_level", "0 et 10")?;
+    raw.audio_channels = small_int(obj, "audio_channels", "1 et 2")?;
     raw.on_conflict = match opt_text(obj, "on_conflict")?.as_deref() {
         None | Some("skip") => OnConflict::Skip,
         Some("rename") => OnConflict::Rename,
@@ -177,6 +206,18 @@ fn verbose_field(obj: &Map<String, Value>) -> Result<u8, String> {
     }
 }
 
+/// Entier optionnel ; l'intervalle exact est validé ensuite par `AudioOptions::from_raw`.
+fn small_int(obj: &Map<String, Value>, key: &str, range: &str) -> Result<Option<u8>, String> {
+    match obj.get(key) {
+        None => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| u8::try_from(n).ok())
+            .map(Some)
+            .ok_or_else(|| format!("« {key} » doit être un entier entre {range}.")),
+    }
+}
+
 fn str_field(obj: &Map<String, Value>, key: &str, ctx: &str) -> Result<Option<String>, String> {
     let Some(v) = obj.get(key) else {
         return Ok(None);
@@ -227,7 +268,7 @@ mod tests {
     /// Tri attendu : renvoie les `RawOptions` (les tests d'`undo` appellent `super::parse`).
     fn parse(json: &str) -> Result<RawOptions, String> {
         match super::parse(json)? {
-            ConfigFile::Sort(raw) => Ok(raw),
+            ConfigFile::Sort(raw) => Ok(*raw),
             _ => Err("commande inattendue".into()),
         }
     }
@@ -270,6 +311,36 @@ mod tests {
             .map(|x| (x.pattern.as_str(), x.kind))
             .collect();
         assert_eq!(pats, [("a", Kind::Yes), ("b", Kind::Not), ("c", Kind::Yes)]);
+    }
+
+    #[test]
+    fn audio_options() {
+        let r = parse(r#"{"source":"s","compress":true}"#).unwrap();
+        assert!(r.audio_bitrate.is_none() && r.audio_vbr.is_none());
+        let r = parse(
+            r#"{"audio_bitrate":"64k","audio_vbr":"constrained","audio_compression_level":10,"audio_channels":2}"#,
+        )
+        .unwrap();
+        assert_eq!(r.audio_bitrate.as_deref(), Some("64k"));
+        assert_eq!(r.audio_vbr, Some(Vbr::Constrained));
+        assert_eq!(
+            (r.audio_compression_level, r.audio_channels),
+            (Some(10), Some(2))
+        );
+        assert_eq!(
+            parse(r#"{"audio_bitrate":96000}"#)
+                .unwrap()
+                .audio_bitrate
+                .as_deref(),
+            Some("96000")
+        );
+        assert!(err(r#"{"audio_bitrate":true}"#).contains("« audio_bitrate »"));
+        assert!(err(r#"{"audio_bitrate":-1}"#).contains("« audio_bitrate »"));
+        assert!(err(r#"{"audio_vbr":"ON"}"#).contains("« audio_vbr » invalide"));
+        assert!(err(r#"{"audio_compression_level":"10"}"#).contains("entier"));
+        assert!(err(r#"{"audio_channels":300}"#).contains("entier"));
+        // Interdites avec undo / clean.
+        assert!(err(r#"{"command":"undo","audio_vbr":"off"}"#).contains("n'est pas utilisable"));
     }
 
     #[test]
@@ -539,7 +610,7 @@ mod tests {
 
     /// Parité CLI → JSON : (id clap de l'option, clé JSON, valeur d'exemple non par défaut).
     /// Une nouvelle option CLI doit ajouter une ligne ici, donc une clé JSON.
-    const PARITY: [(&str, &str, &str); 21] = [
+    const PARITY: [(&str, &str, &str); 25] = [
         ("source", "source", r#""s""#),
         ("destination", "destination", r#""d""#),
         ("otherwise", "otherwise", r#""o""#),
@@ -558,6 +629,10 @@ mod tests {
         ("flat", "flat", "true"),
         ("compress", "compress", "true"),
         ("keep_originals", "keep_originals", "true"),
+        ("audio_bitrate", "audio_bitrate", r#""64k""#),
+        ("audio_vbr", "audio_vbr", r#""off""#),
+        ("audio_compression_level", "audio_compression_level", "10"),
+        ("audio_channels", "audio_channels", "2"),
         ("report", "report", r#""r.json""#),
         ("verbose", "verbose", "1"),
         ("quiet", "quiet", "true"),

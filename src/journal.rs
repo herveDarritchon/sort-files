@@ -104,6 +104,13 @@ impl Journal {
             "source": src.display().to_string(),
             "destination": root.display().to_string(),
             "compression": cfg.compress,
+            "audio": cfg.compress.then(|| json!({
+                "codec": "opus", "conteneur": "ogg",
+                "debit_bps": cfg.audio.bitrate_bps,
+                "vbr": cfg.audio.vbr.map(|v| v.as_str()),
+                "niveau_compression": cfg.audio.compression_level,
+                "canaux": cfg.audio.channels,
+            })),
             "on_conflict": match cfg.on_conflict {
                 OnConflict::Skip => "skip",
                 OnConflict::Rename => "rename",

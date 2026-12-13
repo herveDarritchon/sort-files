@@ -19,6 +19,32 @@ fn diags_renamed(v: &[crate::engine::Diag]) -> Vec<Value> {
         .collect()
 }
 
+/// Bilan audio (champ additif : `null` hors `--compress`). Tailles `null` en simulation.
+fn audio_json(st: &Stats, cfg: &Config) -> Value {
+    if !cfg.compress {
+        return Value::Null;
+    }
+    let a = &st.audio;
+    let real = !cfg.dry_run;
+    let measured = |v: u64| real.then_some(v);
+    json!({
+        "detectes": a.detected, "reencodes": a.reencoded, "remuxes": a.remuxed,
+        "deja_optimises": a.optimal, "deplaces_tels_quels": a.moved,
+        "ignores": a.skipped, "erreurs": a.errors,
+        "octets_avant": measured(a.bytes_in), "octets_apres": measured(a.bytes_out),
+        "octets_economises": measured(a.saved()),
+        "reduction_pct": real.then(|| a.reduction_pct()),
+        "octets_disque_economises": real.then(|| if cfg.keep_originals { 0 } else { a.saved() }),
+        "originaux_conserves": cfg.keep_originals,
+        "codec": "opus", "conteneur": "ogg",
+        "debit_cible_kbps": cfg.audio.bitrate_bps / 1000,
+        "debit_cible_bps": cfg.audio.bitrate_bps,
+        "vbr": cfg.audio.vbr.map(|v| v.as_str()),
+        "niveau_compression": cfg.audio.compression_level,
+        "canaux": cfg.audio.channels,
+    })
+}
+
 pub fn build(st: &Stats, cfg: &Config, src: &Path, root: &Path) -> Value {
     let secs = st.elapsed_now().as_secs_f64();
     let dests: Vec<Value> = st
@@ -64,12 +90,14 @@ pub fn build(st: &Stats, cfg: &Config, src: &Path, root: &Path) -> Value {
             "originaux_conserves": if cfg.keep_originals { st.converted } else { 0 },
             "dossiers_supprimes": st.dirs_removed,
         },
+        "audio": audio_json(st, cfg),
         "destinations": dests,
         "par_type": by_ext,
         "non_classes_par_type": unmatched,
         "meilleurs_gains": top,
         "conflits": diags(&st.conflict_details),
         "erreurs": diags(&st.error_details),
+        "avertissements": diags(&st.warning_details),
         "renommes": diags_renamed(&st.renamed_details),
         "remplaces": st.replaced_details.iter().map(|d| json!({
             "source": d.source, "cible": d.target,

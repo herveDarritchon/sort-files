@@ -1,6 +1,7 @@
 //! Analyse des arguments (même syntaxe que `tri_fichiers.sh`) avec clap.
 
 use crate::config_file::ConfigFile;
+use crate::convert::{AudioOptions, Vbr};
 use clap::builder::styling::{AnsiColor, Styles};
 use clap::error::ErrorKind;
 use clap::parser::ValueSource;
@@ -39,9 +40,12 @@ Le nom d'un dossier correspondant à une règle entraîne les fichiers qu'il con
 (chemin relatif à SOURCE ; le nom de SOURCE lui-même est exclu).
 La recherche textuelle porte sur les octets du fichier (littéral).
 --compress : images (png, jpg, tiff) -> WebP sans perte, audio (mp3, wav, flac,
-m4a, aac, aiff, wma) -> OGG (Opus 192 kbps) ; texte, PDF, DOCX etc. sont déplacés tels quels.
+m4a, aac, aiff, wma, opus, ogg) -> OGG (Opus, 192 kbps par défaut) ; texte, PDF, DOCX etc. sont déplacés tels quels.
 L'original est supprimé après conversion ; s'il est plus petit que le résultat, il est
-simplement déplacé. mp3/jpg -> conversion avec perte vers avec perte. Exige cwebp et ffmpeg (libopus).
+simplement déplacé. mp3/jpg -> conversion avec perte vers avec perte. Exige cwebp, ffmpeg (libopus) et ffprobe.
+--audio-bitrate (ex. 64k), --audio-vbr (off|on|constrained), --audio-compression-level (0-10, effort
+de l'encodeur, pas un taux de réduction) et --audio-channels (1|2) règlent l'audio (avec --compress).
+Un flux Opus/Ogg déjà conforme au débit demandé n'est pas réencodé (.opus : remuxé en .ogg).
 --keep-originals (avec --compress) conserve l'original à sa place : aucune économie d'espace,
 mais `sort-files undo` peut retirer les fichiers convertis. Sans elle, une conversion n'est pas annulable.
 --report FICHIER écrit un rapport JSON (totaux, destinations, types, erreurs) ;
@@ -132,6 +136,18 @@ struct Cli {
     /// Avec --compress : conserver l'original à sa place (conversion annulable par undo)
     #[arg(long)]
     keep_originals: bool,
+    /// Avec --compress : débit audio cible, ex. 64k ou 64000 (défaut : 192k)
+    #[arg(long, value_name = "BITRATE", value_parser = text)]
+    audio_bitrate: Option<String>,
+    /// Avec --compress : mode de débit Opus : off, on ou constrained (défaut : celui de libopus)
+    #[arg(long, value_name = "MODE", value_enum)]
+    audio_vbr: Option<Vbr>,
+    /// Avec --compress : effort d'encodage Opus de 0 à 10 (défaut : celui de libopus)
+    #[arg(long, value_name = "LEVEL")]
+    audio_compression_level: Option<u8>,
+    /// Avec --compress : nombre de canaux de sortie, 1 ou 2 (défaut : ceux de la source)
+    #[arg(long, value_name = "CHANNELS")]
+    audio_channels: Option<u8>,
     /// Écrire le rapport d'exécution au format JSON (fichier inexistant)
     #[arg(long, value_name = "FICHIER", value_parser = text)]
     report: Option<String>,
@@ -305,6 +321,7 @@ pub struct Config {
     pub dashboard: bool,
     pub compress: bool,
     pub keep_originals: bool,
+    pub audio: AudioOptions,
     pub report: Option<String>,
     pub verbose: u8,
     pub quiet: bool,
@@ -389,7 +406,7 @@ pub fn parse_from(args: &[String]) -> Result<Parsed, clap::Error> {
         let cli_raw = raw_from_cli(cli, &matches);
         return match file {
             ConfigFile::Sort(base) => {
-                let merged = overlay(base, cli_raw, &|id| given.iter().any(|g| g == id));
+                let merged = overlay(*base, cli_raw, &|id| given.iter().any(|g| g == id));
                 build_config(merged)
                     .map(|c| Parsed::Run(Box::new(c)))
                     .map_err(|msg| cmd.error(ErrorKind::ValueValidation, msg))
@@ -428,6 +445,10 @@ fn raw_from_cli(cli: Cli, matches: &ArgMatches) -> RawOptions {
         dashboard: cli.dashboard,
         compress: cli.compress,
         keep_originals: cli.keep_originals,
+        audio_bitrate: cli.audio_bitrate,
+        audio_vbr: cli.audio_vbr,
+        audio_compression_level: cli.audio_compression_level,
+        audio_channels: cli.audio_channels,
         report: cli.report,
         verbose: cli.verbose,
         quiet: cli.quiet,
@@ -441,7 +462,7 @@ fn raw_from_cli(cli: Cli, matches: &ArgMatches) -> RawOptions {
 /// Options CLI qui surchargent le fichier `--config` (liste de référence des tests : garde-fou
 /// de classification et de couverture de `overlay`).
 #[cfg(test)]
-const OVERRIDE_IDS: [&str; 18] = [
+const OVERRIDE_IDS: [&str; 22] = [
     "source",
     "destination",
     "otherwise",
@@ -454,6 +475,10 @@ const OVERRIDE_IDS: [&str; 18] = [
     "flat",
     "compress",
     "keep_originals",
+    "audio_bitrate",
+    "audio_vbr",
+    "audio_compression_level",
+    "audio_channels",
     "report",
     "verbose",
     "quiet",
@@ -506,6 +531,9 @@ fn overlay(mut base: RawOptions, cli: RawOptions, explicit: &dyn Fn(&str) -> boo
         "source" => source, "destination" => destination, "otherwise" => otherwise,
         "report" => report, "journal" => journal, "verbose" => verbose,
         "format" => format, "on_conflict" => on_conflict,
+        "audio_bitrate" => audio_bitrate, "audio_vbr" => audio_vbr,
+        "audio_compression_level" => audio_compression_level,
+        "audio_channels" => audio_channels,
     }
     flag! {
         "dry_run" => dry_run, "ignore_case" => ignore_case, "hide_unmatched" => hide_unmatched,
@@ -542,6 +570,11 @@ pub struct RawOptions {
     pub dashboard: bool,
     pub compress: bool,
     pub keep_originals: bool,
+    /// Débit brut (`64k`, `64000`) ; validé par `build_config`.
+    pub audio_bitrate: Option<String>,
+    pub audio_vbr: Option<Vbr>,
+    pub audio_compression_level: Option<u8>,
+    pub audio_channels: Option<u8>,
     pub report: Option<String>,
     pub verbose: u8,
     pub quiet: bool,
@@ -593,6 +626,20 @@ pub fn build_config(raw: RawOptions) -> Result<Config, String> {
     if raw.keep_originals && !raw.compress {
         return Err("--keep-originals nécessite --compress.".into());
     }
+    if !raw.compress
+        && (raw.audio_bitrate.is_some()
+            || raw.audio_vbr.is_some()
+            || raw.audio_compression_level.is_some()
+            || raw.audio_channels.is_some())
+    {
+        return Err("Les options --audio-* nécessitent --compress.".into());
+    }
+    let audio = AudioOptions::from_raw(
+        raw.audio_bitrate.as_deref(),
+        raw.audio_vbr,
+        raw.audio_compression_level,
+        raw.audio_channels,
+    )?;
     if raw.verbose > 0 && raw.quiet {
         return Err("--verbose et --quiet sont incompatibles.".into());
     }
@@ -617,6 +664,7 @@ pub fn build_config(raw: RawOptions) -> Result<Config, String> {
         dashboard: raw.dashboard,
         compress: raw.compress,
         keep_originals: raw.keep_originals,
+        audio,
         report: raw.report,
         verbose: raw.verbose,
         quiet: raw.quiet,
@@ -667,6 +715,10 @@ mod tests {
             dashboard: false,
             compress: false,
             keep_originals: false,
+            audio_bitrate: None,
+            audio_vbr: None,
+            audio_compression_level: None,
+            audio_channels: None,
             report: None,
             verbose: 0,
             quiet: false,
@@ -880,6 +932,67 @@ mod tests {
     }
 
     #[test]
+    fn audio_options_defaults_and_values() {
+        let base = ["-s", "s", "--otherwise", "o", "-c"];
+        // Sans option : rétrocompatibilité (192k, aucun réglage libopus imposé).
+        assert_eq!(cfg(&base).audio, AudioOptions::default());
+        let c = cfg(&[
+            &base[..],
+            &[
+                "--audio-bitrate",
+                "64k",
+                "--audio-vbr",
+                "constrained",
+                "--audio-compression-level",
+                "10",
+                "--audio-channels",
+                "2",
+            ],
+        ]
+        .concat());
+        assert_eq!(c.audio.bitrate_bps, 64_000);
+        assert_eq!(c.audio.vbr, Some(Vbr::Constrained));
+        assert_eq!(c.audio.compression_level, Some(10));
+        assert_eq!(c.audio.channels, Some(2));
+    }
+
+    fn err_of(args: &[&str]) -> String {
+        match parse_from(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>()) {
+            Err(e) => e.to_string(),
+            Ok(_) => panic!("erreur attendue : {args:?}"),
+        }
+    }
+
+    #[test]
+    fn audio_options_are_validated() {
+        let base = ["sort-files", "-s", "s", "--otherwise", "o", "-c"];
+        let with = |extra: &[&str]| err_of(&[&base[..], extra].concat());
+        assert!(with(&["--audio-bitrate", "abc"]).contains("Débit audio invalide"));
+        assert!(with(&["--audio-bitrate", "5k"]).contains("hors limites"));
+        assert!(with(&["--audio-bitrate", "600k"]).contains("hors limites"));
+        assert!(with(&["--audio-vbr", "maybe"]).contains("audio-vbr"));
+        assert!(with(&["--audio-compression-level", "11"]).contains("entre 0 et 10"));
+        assert!(with(&["--audio-compression-level", "x"]).contains("audio-compression-level"));
+        assert!(with(&["--audio-channels", "3"]).contains("1 ou 2"));
+    }
+
+    #[test]
+    fn audio_options_require_compress() {
+        for extra in [
+            &["--audio-bitrate", "64k"][..],
+            &["--audio-vbr", "off"],
+            &["--audio-compression-level", "5"],
+            &["--audio-channels", "1"],
+        ] {
+            let args = [&["sort-files", "-s", "s", "--otherwise", "o"][..], extra].concat();
+            assert!(
+                err_of(&args).contains("Les options --audio-* nécessitent --compress"),
+                "{extra:?}"
+            );
+        }
+    }
+
+    #[test]
     fn undo_parsing() {
         let a = |v: &[&str]| -> Vec<String> {
             std::iter::once("sort-files")
@@ -998,6 +1111,10 @@ mod tests {
             flat: true,
             compress: true,
             keep_originals: true,
+            audio_bitrate: Some("64k".into()),
+            audio_vbr: Some(Vbr::Off),
+            audio_compression_level: Some(10),
+            audio_channels: Some(2),
             quiet: true,
             verbose: 2,
             format: Format::Json,
@@ -1135,7 +1252,7 @@ mod tests {
     }
 
     /// (id clap, clés JSON supplémentaires du fichier de base, arguments CLI qui doivent surcharger).
-    const OVERRIDE_CASES: [(&str, &str, &[&str]); 21] = [
+    const OVERRIDE_CASES: [(&str, &str, &[&str]); 25] = [
         ("source", "", &["-s", "cli-src"]),
         ("destination", "", &["-d", "cli-dst"]),
         ("otherwise", "", &["--otherwise", "Cli"]),
@@ -1151,6 +1268,26 @@ mod tests {
             "keep_originals",
             r#","compress":true"#,
             &["--keep-originals"],
+        ),
+        (
+            "audio_bitrate",
+            r#","compress":true"#,
+            &["--audio-bitrate", "64k"],
+        ),
+        (
+            "audio_vbr",
+            r#","compress":true"#,
+            &["--audio-vbr", "constrained"],
+        ),
+        (
+            "audio_compression_level",
+            r#","compress":true"#,
+            &["--audio-compression-level", "5"],
+        ),
+        (
+            "audio_channels",
+            r#","compress":true"#,
+            &["--audio-channels", "1"],
         ),
         ("report", "", &["--report", "cli.json"]),
         ("verbose", "", &["-v"]),

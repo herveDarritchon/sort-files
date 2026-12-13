@@ -164,10 +164,84 @@ pub fn dest_detail(d: &Dest, st: &Stats) -> String {
     s
 }
 
-/// Sections de fin : par type, non classés par type, meilleurs gains.
+/// Bilan de la compression audio ; `None` si aucun fichier audio n'a été traité.
+pub fn audio_section(st: &Stats) -> Option<Vec<String>> {
+    let a = &st.audio;
+    if !st.compress || a.detected == 0 {
+        return None;
+    }
+    let o = &st.audio_opts;
+    let row = |label: &str, value: String| format!("{label:<29}: {value}");
+    let mut l = vec![
+        row("Fichiers audio détectés", thousands(a.detected)),
+        row("Fichiers réencodés", thousands(a.reencoded)),
+        row("Fichiers remuxés", thousands(a.remuxed)),
+        row("Déjà optimisés", thousands(a.optimal)),
+        row("Déplacés tels quels", thousands(a.moved)),
+        row("Ignorés (conflits)", thousands(a.skipped)),
+        row("Erreurs", thousands(a.errors)),
+    ];
+    if st.dry_run {
+        l.push(row("Tailles", "non mesurées en simulation".to_string()));
+    } else {
+        let (label_in, label_out) = if st.keep_originals {
+            ("Taille des originaux", "Taille des fichiers produits")
+        } else {
+            ("Taille initiale", "Taille finale")
+        };
+        l.push(row(label_in, human_bytes(a.bytes_in)));
+        l.push(row(label_out, human_bytes(a.bytes_out)));
+        l.push(row(
+            "Réduction",
+            format!(
+                "{} ({} %)",
+                human_bytes(a.saved()),
+                format!("{:.2}", a.reduction_pct()).replace('.', ",")
+            ),
+        ));
+        if st.keep_originals {
+            l.push(row(
+                "Espace disque économisé",
+                "0 o (originaux conservés ; voir `sort-files clean`)".to_string(),
+            ));
+        }
+    }
+    l.push(row("Codec · conteneur", "Opus · Ogg".to_string()));
+    l.push(row(
+        "Débit cible",
+        format!("{} kbit/s", o.bitrate_bps / 1000),
+    ));
+    l.push(row(
+        "Mode VBR",
+        o.vbr.map_or("défaut libopus", |v| v.as_str()).to_string(),
+    ));
+    l.push(row(
+        "Niveau de compression",
+        o.compression_level
+            .map_or("défaut libopus".to_string(), |v| v.to_string()),
+    ));
+    l.push(row(
+        "Canaux",
+        o.channels.map_or("source".to_string(), |v| v.to_string()),
+    ));
+    Some(l)
+}
+
+/// Sections de fin : audio, avertissements, par type, non classés par type, meilleurs gains.
 pub fn sections(st: &Stats) -> Vec<(String, Vec<String>)> {
     const TOP: usize = 5;
     let mut out = Vec::new();
+    if let Some(lines) = audio_section(st) {
+        out.push(("COMPRESSION AUDIO".to_string(), lines));
+    }
+    if !st.warning_details.is_empty() {
+        let lines = st
+            .warning_details
+            .iter()
+            .map(|d| format!("{} — {}", d.source, d.cause))
+            .collect();
+        out.push(("AVERTISSEMENTS".to_string(), lines));
+    }
     let mut exts: Vec<_> = st.by_ext.iter().collect();
     exts.sort_by(|a, b| b.1.count.cmp(&a.1.count).then(a.0.cmp(b.0)));
     if !exts.is_empty() {

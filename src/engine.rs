@@ -1,7 +1,7 @@
 //! Classement et déplacement des fichiers (port de `process_file`).
 
 use crate::cli::{Config, Format, Kind, OnConflict};
-use crate::convert::{self, Media};
+use crate::convert::{self, AudioPlan, Media, Spec};
 use crate::journal::{self, Backup, Journal, Operation};
 use crate::matcher::FileMatch;
 use crate::output::{Action, Applied, Event, Output};
@@ -51,6 +51,49 @@ impl fmt::Display for Diag {
         }
         writeln!(f, "  Cause  : {}", self.cause)
     }
+}
+
+/// Bilan de la compression audio (tailles mesurées ; rien d'estimé en simulation).
+#[derive(Default, Clone, Copy)]
+pub struct AudioStats {
+    /// Fichiers audio classés par une règle (réencodés, remuxés, déplacés, ignorés ou en erreur).
+    pub detected: usize,
+    pub reencoded: usize,
+    pub remuxed: usize,
+    /// Déjà Ogg/Opus conformes : déplacés sans toucher au flux.
+    pub optimal: usize,
+    /// Déplacés tels quels faute de gain (résultat plus gros).
+    pub moved: usize,
+    /// Cible déjà existante (conflit) : source conservée.
+    pub skipped: usize,
+    pub errors: usize,
+    /// Tailles avant / après des fichiers traités avec succès (hors simulation).
+    pub bytes_in: u64,
+    pub bytes_out: u64,
+}
+
+impl AudioStats {
+    pub fn saved(&self) -> u64 {
+        self.bytes_in.saturating_sub(self.bytes_out)
+    }
+
+    /// Réduction des fichiers produits, en % de la taille initiale.
+    pub fn reduction_pct(&self) -> f64 {
+        if self.bytes_in == 0 {
+            0.0
+        } else {
+            self.saved() as f64 * 100.0 / self.bytes_in as f64
+        }
+    }
+}
+
+/// Issue d'un fichier audio, pour le bilan.
+#[derive(Clone, Copy)]
+enum AudioDone {
+    Reencoded,
+    Remuxed,
+    Optimal,
+    Moved,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -104,9 +147,26 @@ pub struct Stats {
     /// Cibles plus anciennes remplacées (`overwrite-older`) ; `cause` = sauvegarde.
     pub replaced: usize,
     pub replaced_details: Vec<Diag>,
+    pub audio: AudioStats,
+    /// Paramètres d'encodage audio demandés (rappelés dans le bilan).
+    pub audio_opts: convert::AudioOptions,
+    /// Avertissements (ex. `.opus` conservé faute de conversion satisfaisante).
+    pub warning_details: Vec<Diag>,
 }
 
 impl Stats {
+    fn audio_done(&mut self, kind: AudioDone, before: u64, after: u64) {
+        let a = &mut self.audio;
+        match kind {
+            AudioDone::Reencoded => a.reencoded += 1,
+            AudioDone::Remuxed => a.remuxed += 1,
+            AudioDone::Optimal => a.optimal += 1,
+            AudioDone::Moved => a.moved += 1,
+        }
+        a.bytes_in += before;
+        a.bytes_out += after;
+    }
+
     /// Durée écoulée (figée une fois le traitement terminé).
     pub fn elapsed_now(&self) -> Duration {
         if !self.elapsed.is_zero() {
@@ -201,6 +261,15 @@ pub struct Engine<'a> {
     backup_seq: usize,
 }
 
+/// Pourquoi une conversion n'a pas produit de fichier converti : l'original est déplacé tel quel.
+#[derive(Clone, Copy, PartialEq)]
+enum Fallback {
+    /// Le résultat n'était pas plus petit.
+    Bigger,
+    /// Déjà Ogg/Opus conforme aux paramètres demandés.
+    Optimal,
+}
+
 /// Échec de la préparation d'un remplacement.
 enum ReplaceErr {
     /// La cible n'est pas remplaçable : traiter comme un conflit.
@@ -225,6 +294,7 @@ impl<'a> Engine<'a> {
         let mut stats = Stats {
             compress: cfg.compress,
             keep_originals: cfg.keep_originals,
+            audio_opts: cfg.audio,
             dry_run: cfg.dry_run,
             ..Stats::default()
         };
@@ -313,6 +383,26 @@ impl<'a> Engine<'a> {
             }
         } else {
             eprint!("[{}]\n{msg}", if conflict { "CONFLIT" } else { "ERREUR" });
+        }
+    }
+
+    fn warning(&mut self, source: &Path, target: Option<&Path>, reason: &str) {
+        let msg = Diag {
+            source: source.display().to_string(),
+            target: target.map(|t| t.display().to_string()),
+            cause: reason.to_string(),
+        };
+        if self.cfg.dashboard {
+            self.stats.warning_details.push(msg);
+        } else {
+            eprint!("[AVERTISSEMENT]\n{msg}");
+        }
+    }
+
+    /// Compte un conflit sur un fichier audio (cible déjà existante).
+    fn audio_conflict(&mut self, media: Option<Media>) {
+        if media == Some(Media::Audio) {
+            self.stats.audio.skipped += 1;
         }
     }
 
@@ -415,6 +505,9 @@ impl<'a> Engine<'a> {
         } else {
             None
         };
+        if media == Some(Media::Audio) {
+            self.stats.audio.detected += 1;
+        }
         let base_name: OsString = match media {
             Some(m) => convert::target_name(Path::new(name), m).into_os_string(),
             None => name.to_os_string(),
@@ -450,6 +543,7 @@ impl<'a> Engine<'a> {
                 will_replace = true;
             } else {
                 self.diagnostic(true, path, Some(&target), &self.exists_reason());
+                self.audio_conflict(media);
                 self.record(Outcome::Conflict, idx);
                 return;
             }
@@ -468,6 +562,7 @@ impl<'a> Engine<'a> {
                     prev_src.display()
                 );
                 self.diagnostic(true, path, Some(&target), &reason);
+                self.audio_conflict(media);
                 self.record(Outcome::Conflict, idx);
                 return;
             }
@@ -513,13 +608,10 @@ impl<'a> Engine<'a> {
             return;
         }
         if let Some(m) = media {
-            if self
-                .convert_and_commit(path, &target, &base_name, m, idx)
-                .is_some()
-            {
+            let Err(fallback) = self.convert_and_commit(path, &target, &base_name, m, idx) else {
                 return;
-            }
-            // Résultat plus gros : repli sur déplacement normal.
+            };
+            // Pas de gain (ou déjà conforme) : repli sur déplacement normal.
             let mut orig = target_dir.join(name);
             if self.rename_on_conflict() {
                 match self.free_target(&target_dir, name) {
@@ -539,15 +631,51 @@ impl<'a> Engine<'a> {
                 && !(self.overwrite_older() && self.target_is_older(path, &orig))
             {
                 self.diagnostic(true, path, Some(&orig), &self.exists_reason());
+                self.audio_conflict(media);
                 self.record(Outcome::Conflict, idx);
                 return;
             }
-            return self.finish_move(path, &orig, name, idx, true);
+            if m == Media::Audio && fallback == Fallback::Bigger && base_name != name {
+                self.warning(
+                    path,
+                    Some(&orig),
+                    "Aucune conversion satisfaisante vers .ogg (résultat plus volumineux) : \
+                     original conservé avec son extension d'origine.",
+                );
+            }
+            let moved = self.finish_move(path, &orig, name, idx, true);
+            if moved && m == Media::Audio {
+                let size = self.cur_size;
+                let kind = match fallback {
+                    Fallback::Optimal => AudioDone::Optimal,
+                    Fallback::Bigger => AudioDone::Moved,
+                };
+                self.stats.audio_done(kind, size, size);
+            }
+            return;
         }
         self.finish_move(path, &target, name, idx, false);
     }
 
-    /// Some(()) = traité (converti ou erreur) ; None = résultat plus gros, à déplacer tel quel.
+    /// Compte une erreur sur un fichier audio.
+    fn audio_error(&mut self, media: Media) {
+        if media == Media::Audio {
+            self.stats.audio.errors += 1;
+        }
+    }
+
+    /// Sonde un fichier audio et choisit la stratégie (réencodage, remuxage, déjà conforme).
+    fn audio_spec(&self, path: &Path) -> Result<(Spec, convert::AudioInfo), String> {
+        let info = convert::probe(path)?;
+        let src_is_ogg = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("ogg"));
+        let plan = convert::plan_audio(&info, src_is_ogg, &self.cfg.audio);
+        Ok((Spec::Audio(plan, self.cfg.audio), info))
+    }
+
+    /// `Ok(())` = traité (converti ou erreur) ; `Err(_)` = pas de fichier converti, l'original
+    /// est à déplacer tel quel.
     fn convert_and_commit(
         &mut self,
         path: &Path,
@@ -555,7 +683,7 @@ impl<'a> Engine<'a> {
         base_name: &OsStr,
         media: Media,
         idx: Option<usize>,
-    ) -> Option<()> {
+    ) -> Result<(), Fallback> {
         let tmp_name = format!(
             ".{}.sortfiles-tmp.{}",
             path.file_name().unwrap_or_default().to_string_lossy(),
@@ -563,38 +691,97 @@ impl<'a> Engine<'a> {
         );
         let target_dir = target.parent().unwrap_or(Path::new("."));
         let tmp = target_dir.join(tmp_name);
+        let mut remux_ok = false;
+        let mut spec = match media {
+            Media::Image => Spec::Image,
+            Media::Audio => match self.audio_spec(path) {
+                Ok((Spec::Audio(AudioPlan::AlreadyOptimal, _), _)) => {
+                    return Err(Fallback::Optimal);
+                }
+                Ok((spec, info)) => {
+                    // Source Opus dans un conteneur Ogg : repli possible vers un remuxage sans perte.
+                    remux_ok = info.codec == "opus"
+                        && info.container.split(',').any(|c| c == "ogg")
+                        && self
+                            .cfg
+                            .audio
+                            .channels
+                            .is_none_or(|want| info.channels == Some(want));
+                    spec
+                }
+                Err(e) => {
+                    self.diagnostic(false, path, Some(target), &e);
+                    self.audio_error(media);
+                    self.record(Outcome::Error, idx);
+                    return Ok(());
+                }
+            },
+        };
         let _ = fs::remove_file(&tmp);
-        if let Err(e) = convert::convert(path, &tmp, media) {
+        if let Err(e) = convert::convert(path, &tmp, spec) {
             let _ = fs::remove_file(&tmp);
             self.diagnostic(false, path, Some(target), &e);
+            self.audio_error(media);
             self.record(Outcome::Error, idx);
-            return Some(());
+            return Ok(());
         }
-        let (src_len, tmp_len) = match (fs::metadata(path), fs::metadata(&tmp)) {
-            (Ok(a), Ok(b)) if b.len() > 0 => (a.len(), b.len()),
-            _ => {
-                let _ = fs::remove_file(&tmp);
-                self.diagnostic(
-                    false,
-                    path,
-                    Some(target),
-                    "Conversion : sortie vide ou illisible.",
-                );
-                self.record(Outcome::Error, idx);
-                return Some(());
+        let measured = |tmp: &Path| match (fs::metadata(path), fs::metadata(tmp)) {
+            (Ok(a), Ok(b)) if b.len() > 0 => Some((a.len(), b.len())),
+            _ => None,
+        };
+        let Some((src_len, mut tmp_len)) = measured(&tmp) else {
+            let _ = fs::remove_file(&tmp);
+            self.diagnostic(
+                false,
+                path,
+                Some(target),
+                "Conversion : sortie vide ou illisible.",
+            );
+            self.audio_error(media);
+            self.record(Outcome::Error, idx);
+            return Ok(());
+        };
+        // Un remuxage change le conteneur sans gain attendu : il est accepté à 1 % près.
+        let is_remux = |spec: Spec| matches!(spec, Spec::Audio(AudioPlan::Remux, _));
+        let acceptable = |spec: Spec, len: u64| {
+            if is_remux(spec) {
+                len * 100 <= src_len * 101
+            } else {
+                len < src_len
             }
         };
-        if tmp_len >= src_len {
+        if !acceptable(spec, tmp_len) {
             let _ = fs::remove_file(&tmp);
-            return None;
+            // Réencodage plus gros mais flux déjà Opus : tenter la copie sans perte vers .ogg.
+            let retry = media == Media::Audio
+                && !is_remux(spec)
+                && remux_ok
+                && base_name != path.file_name().unwrap_or_default();
+            let remuxed = retry && {
+                spec = Spec::Audio(AudioPlan::Remux, self.cfg.audio);
+                convert::convert(path, &tmp, spec).is_ok()
+                    && measured(&tmp).is_some_and(|(_, len)| {
+                        tmp_len = len;
+                        acceptable(spec, len)
+                    })
+            };
+            if !remuxed {
+                let _ = fs::remove_file(&tmp);
+                return Err(Fallback::Bigger);
+            }
         }
         let backup = match self.backup_existing(path, target) {
             Ok(b) => b,
             Err(err) => {
                 let _ = fs::remove_file(&tmp);
                 let outcome = self.report_replace_failure(err, path, target);
+                if outcome == Outcome::Conflict {
+                    self.audio_conflict(Some(media));
+                } else {
+                    self.audio_error(media);
+                }
                 self.record(outcome, idx);
-                return Some(());
+                return Ok(());
             }
         };
         match self.move_resolving(&tmp, target, base_name) {
@@ -621,10 +808,11 @@ impl<'a> Engine<'a> {
                         Some(target),
                         &format!("suppression source : {e}"),
                     );
+                    self.audio_error(media);
                     self.record(Outcome::Error, idx);
-                    return Some(());
+                    return Ok(());
                 }
-                let pct = 100 - tmp_len * 100 / src_len.max(1);
+                let pct = 100u64.saturating_sub(tmp_len * 100 / src_len.max(1));
                 let renamed = self.note_renamed(path, target, base_name);
                 if src_hash.is_some() {
                     let flags = OpFlags {
@@ -639,10 +827,17 @@ impl<'a> Engine<'a> {
                     source: path,
                     target: Some(target),
                     rule: self.cur_rule.as_ref(),
-                    note: Some(if self.cfg.keep_originals {
-                        format!("(-{pct}%, original conservé)")
-                    } else {
-                        format!("(-{pct}%)")
+                    note: Some({
+                        let what = if is_remux(spec) {
+                            "remux sans perte".to_string()
+                        } else {
+                            format!("-{pct}%")
+                        };
+                        if self.cfg.keep_originals {
+                            format!("({what}, original conservé)")
+                        } else {
+                            format!("({what})")
+                        }
                     }),
                     renamed,
                     replaced,
@@ -654,6 +849,14 @@ impl<'a> Engine<'a> {
                 let ext = self.cur_ext.clone();
                 self.stats
                     .add_done(idx, &ext, path, src_len, Some(tmp_len), true, false);
+                if media == Media::Audio {
+                    let kind = if is_remux(spec) {
+                        AudioDone::Remuxed
+                    } else {
+                        AudioDone::Reencoded
+                    };
+                    self.stats.audio_done(kind, src_len, tmp_len);
+                }
             }
             Err(e) => {
                 let _ = fs::remove_file(&tmp);
@@ -667,14 +870,16 @@ impl<'a> Engine<'a> {
                         Some(target),
                         "La cible est apparue pendant le traitement ; source conservée.",
                     );
+                    self.audio_conflict(Some(media));
                     self.record(Outcome::Conflict, idx);
                 } else {
                     self.diagnostic(false, path, Some(target), &format!("déplacement : {e}"));
+                    self.audio_error(media);
                     self.record(Outcome::Error, idx);
                 }
             }
         }
-        Some(())
+        Ok(())
     }
 
     fn finish_move(
@@ -684,13 +889,13 @@ impl<'a> Engine<'a> {
         base_name: &OsStr,
         idx: Option<usize>,
         kept: bool,
-    ) {
+    ) -> bool {
         let backup = match self.backup_existing(path, target) {
             Ok(b) => b,
             Err(err) => {
                 let outcome = self.report_replace_failure(err, path, target);
                 self.record(outcome, idx);
-                return;
+                return false;
             }
         };
         match self.move_resolving(path, target, base_name) {
@@ -718,6 +923,7 @@ impl<'a> Engine<'a> {
                 let (ext, size) = (self.cur_ext.clone(), self.cur_size);
                 self.stats
                     .add_done(idx, &ext, path, size, Some(size), false, kept);
+                true
             }
             Err(e) => {
                 if let Some(b) = &backup {
@@ -735,6 +941,7 @@ impl<'a> Engine<'a> {
                     self.diagnostic(false, path, Some(target), &format!("déplacement : {e}"));
                     self.record(Outcome::Error, idx);
                 }
+                false
             }
         }
     }
